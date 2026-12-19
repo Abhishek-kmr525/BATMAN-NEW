@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<!-- BATMAN portal: single-page app. Logic in app.js, styles in app.css. -->
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BATMAN · Gold Algo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/vendor/chart.umd.min.js"></script>
+</head>
+<body>
+
+<!-- ============================== VAULT LOGIN ============================== -->
+<section id="vault" class="vault hidden">
+  <div class="vault-bg"></div>
+  <div class="vault-box">
+    <div class="vault-door" id="vaultDoor">
+      <div class="bolts"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="dial" id="dial">
+        <div class="dial-ring" id="dialRing"><div class="dial-ticks"></div><i class="notch"></i></div>
+        <div class="dial-core">
+          <div class="brand">BATMAN</div>
+          <div class="vault-title" id="vaultTitle">Enter passcode</div>
+          <div class="pins" id="pins"><span></span><span></span><span></span><span></span></div>
+          <div class="vault-msg" id="vaultMsg">&nbsp;</div>
+        </div>
+      </div>
+    </div>
+    <div class="keypad" id="keypad">
+      <button data-k="1">1</button><button data-k="2">2</button><button data-k="3">3</button>
+      <button data-k="4">4</button><button data-k="5">5</button><button data-k="6">6</button>
+      <button data-k="7">7</button><button data-k="8">8</button><button data-k="9">9</button>
+      <button data-k="clear" class="ghost" aria-label="Clear">C</button>
+      <button data-k="0">0</button>
+      <button data-k="back" class="ghost" aria-label="Backspace">⌫</button>
+    </div>
+    <div class="vault-hint">Keyboard works too · 0–9, Backspace</div>
+  </div>
+</section>
+
+<!-- ============================== APP ============================== -->
+<section id="app" class="app hidden">
+  <aside class="side">
+    <div class="logo"><span class="logo-mark">◆</span> BATMAN<small>XAUUSD algo</small></div>
+    <nav>
+      <a href="#dashboard" data-view="dashboard" class="active"><span>▦</span> Dashboard</a>
+      <a href="#live" data-view="live"><span>●</span> Live Algo</a>
+      <a href="#backtest" data-view="backtest"><span>↺</span> Backtest</a>
+    </nav>
+    <div class="side-foot">
+      <div class="conn" id="connPill"><i></i><span>Checking…</span></div>
+      <button class="lock-btn" id="lockBtn">🔒 Lock</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- ---------------- DASHBOARD ---------------- -->
+    <div class="view" id="view-dashboard">
+      <header class="vh"><div><h1>Dashboard</h1><p>Live account and backtests side by side</p></div><div class="clock" id="clock"></div></header>
+
+      <div class="split">
+        <div class="panel">
+          <div class="panel-h"><h2><span class="dot live"></span>Live</h2><span class="tag" id="dLiveState">—</span></div>
+          <div class="kpis" id="dLiveKpis"></div>
+          <div class="meters" id="dLiveMeters"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-h"><h2><span class="dot bt"></span>Latest backtest</h2><span class="tag" id="dBtState">—</span></div>
+          <div class="kpis" id="dBtKpis"></div>
+          <div class="bt-meta" id="dBtMeta"></div>
+        </div>
+      </div>
+
+      <div class="split">
+        <div class="panel"><div class="panel-h"><h3>Live equity</h3></div><div class="chart"><canvas id="cLiveEq"></canvas></div><div class="empty" id="eLiveEq">No live equity yet</div></div>
+        <div class="panel"><div class="panel-h"><h3>Backtest equity</h3></div><div class="chart"><canvas id="cBtEq"></canvas></div><div class="empty" id="eBtEq">No backtest yet</div></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-h"><h3>Recent live trades</h3></div>
+        <div class="table-wrap"><table id="dTrades"></table></div>
+      </div>
+    </div>
+
+    <!-- ---------------- LIVE ---------------- -->
+    <div class="view hidden" id="view-live">
+      <header class="vh"><div><h1>Live Algo</h1><p>The EA running on your FTMO chart</p></div></header>
+
+      <div class="live-hero panel">
+        <div class="state-orb" id="stateOrb"><div class="orb-ring"></div><div class="orb-txt" id="stateTxt">—</div></div>
+        <div class="live-info">
+          <div class="live-line" id="liveLine">Waiting for EA…</div>
+          <ul class="checks" id="checks"></ul>
+        </div>
+        <div class="controls">
+          <button class="btn go" data-cmd="RESUME">▶ Resume</button>
+          <button class="btn warn" data-cmd="PAUSE">❚❚ Pause</button>
+          <button class="btn danger" data-cmd="CLOSEALL">✕ Close all + pause</button>
+          <button class="btn ghost small" data-cmd="RESETSTOP">Reset max-DD stop</button>
+        </div>
+      </div>
+
+      <div class="kpis wide" id="liveKpis"></div>
+
+      <div class="split">
+        <div class="panel"><div class="panel-h"><h3>Open positions</h3></div><div class="table-wrap"><table id="posTable"></table></div></div>
+        <div class="panel"><div class="panel-h"><h3>EA log</h3></div><pre class="console" id="console"></pre></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-h"><h3>Closed trades</h3><span class="sub" id="liveStatsLine"></span></div>
+        <div class="table-wrap tall"><table id="liveTrades"></table></div>
+      </div>
+    </div>
+
+    <!-- ---------------- BACKTEST ---------------- -->
+    <div class="view hidden" id="view-backtest">
+      <header class="vh"><div><h1>Backtest</h1><p>Strategy Tester runs, kept separate from live</p></div>
+        <button class="btn ghost" id="howBtn">How to run a backtest</button></header>
+
+      <div class="panel how hidden" id="howPanel">
+        <ol>
+          <li>MT5 → <b>View → Strategy Tester</b> (Ctrl+R).</li>
+          <li>Expert: <b>BatmanGold</b> · Symbol: <b>XAUUSD</b> · Timeframe: <b>M15</b>.</li>
+          <li>Modelling: <b>Every tick based on real ticks</b> · pick dates (e.g. last 3 months).</li>
+          <li>Deposit = your FTMO account size, then <b>Start</b>.</li>
+          <li>When it finishes the run appears here automatically. Live trading on the chart keeps running untouched.</li>
+        </ol>
+      </div>
+
+      <div class="bt-layout">
+        <div class="panel runs"><div class="panel-h"><h3>Runs</h3><span class="sub" id="runCount"></span></div><div id="runList" class="run-list"></div></div>
+        <div class="bt-detail" id="btDetail">
+          <div class="panel empty-big">Run a backtest in MT5 and it will show up here.</div>
+        </div>
+      </div>
+    </div>
+  </main>
+</section>
+
+<div class="toast" id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

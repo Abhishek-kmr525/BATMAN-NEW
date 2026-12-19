@@ -26,3 +26,7 @@ dist/
 Thumbs.db
 .vscode/
 .idea/
+
+# Portal passcode hash and session key (local only)
+portal/.passcode.json
+portal/.venv/
