@@ -197,3 +197,16 @@ tr:hover td{background:rgba(255,255,255,.02)}
 @keyframes slide{from{transform:translateX(-100%)}to{transform:translateX(300%)}}
 .run .tfb{font:600 11px var(--mono);color:var(--gold);margin-right:6px}
 @media (max-width:1100px){.btform{grid-template-columns:repeat(2,minmax(0,1fr))}.btform .fgroup,.btform label.check{grid-column:span 2}}
+
+/* ---- strategies ---- */
+.btform .span2{grid-column:span 2} .btform .all{grid-column:1/-1} .btform label.check.one{grid-column:span 1;padding-bottom:10px}
+.st-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:18px}
+.st-card{display:flex;flex-direction:column}
+.st-card h2{overflow-wrap:anywhere}
+.st-desc{margin:0 0 12px;color:var(--mut);font-size:13px;overflow-wrap:anywhere}
+.st-result{margin:12px 0 16px;font-size:13px} .st-result a{color:var(--violet)}
+.st-group{margin:20px 0 10px;font-size:13px;font-weight:600;color:var(--gold)}
+.st-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto}
+.st-err{min-height:18px;margin:14px 0 8px;font-size:13px}
+@media (max-width:900px){nav{flex-wrap:wrap}}
+@media (max-width:480px){.st-grid{grid-template-columns:1fr}}
