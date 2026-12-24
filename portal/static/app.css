@@ -116,7 +116,7 @@ nav a.active{background:linear-gradient(90deg,rgba(245,197,24,.14),rgba(245,197,
 .bar .fill{height:100%;border-radius:99px;background:linear-gradient(90deg,var(--green),var(--amber),var(--red));transition:width .6s}
 .bar .mark{position:absolute;top:-4px;width:2px;height:16px;background:var(--red);border-radius:2px}
 .bar .mark.ea{background:var(--amber)}
-.bt-meta{margin-top:14px;font-size:12px;color:var(--mut);line-height:1.7}
+.bt-meta{overflow-wrap:anywhere;margin-top:14px;font-size:12px;color:var(--mut);line-height:1.7}
 .bt-meta b{color:var(--txt);font-weight:500}
 
 .chart{height:240px;position:relative}
@@ -142,7 +142,7 @@ tr:hover td{background:rgba(255,255,255,.02)}
 @keyframes spinglow{50%{box-shadow:0 0 60px rgba(34,211,138,.5),inset 0 0 40px rgba(34,211,138,.25)}}
 .orb-txt{font-weight:700;letter-spacing:.12em;font-size:14px;text-transform:uppercase}
 .live-line{font-size:15px;margin-bottom:12px}
-.checks{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:6px 18px;font-size:13px;color:var(--mut)}
+.checks{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 18px;overflow-wrap:anywhere;font-size:13px;color:var(--mut)}
 .checks li::before{content:'●';margin-right:8px;color:var(--dim)}
 .checks li.ok::before{color:var(--green)} .checks li.bad::before{color:var(--red)} .checks li.warn::before{color:var(--amber)}
 .controls{display:flex;flex-direction:column;gap:8px;min-width:190px}
@@ -211,6 +211,7 @@ tr:hover td{background:rgba(255,255,255,.02)}
 @media (max-width:900px){nav{flex-wrap:wrap}}
 @media (max-width:480px){.st-grid{grid-template-columns:1fr}}
 
+#liveKpis:empty{display:none}
 /* ---- live page: everything on one screen, long lists scroll inside their own box ---- */
 @media (min-width:901px){
   .main:has(#view-live:not(.hidden)){padding-bottom:20px}

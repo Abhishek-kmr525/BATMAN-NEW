@@ -266,7 +266,8 @@ async function renderLive() {
     if (atBottom) con.scrollTop = con.scrollHeight;
   } else {
     $('#liveLine').innerHTML = 'EA not found. Attach <b>BatmanGold</b> to the XAUUSD chart in MT5 and turn on Algo Trading.';
-    $('#checks').innerHTML = `<li class="bad">No data from EA</li><li>${esc(live.data_dir || 'MT5 data folder not found')}</li>`;
+    $('#checks').innerHTML = `<li class="bad">No data from EA</li>` + (live.data_dir
+      ? `<li title="${esc(live.data_dir)}">Looking in …/${esc(live.data_dir.split(/[\\/]/).slice(-3).join('/'))}</li>` : '<li class="bad">MT5 data folder not found</li>');
     $('#liveKpis').innerHTML = ''; $('#posTable').innerHTML = '<tr><td class="none">—</td></tr>'; $('#console').textContent = '';
   }
   const S = tr.body.stats;
