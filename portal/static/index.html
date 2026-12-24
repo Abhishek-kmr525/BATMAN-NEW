@@ -122,18 +122,38 @@
 
       <div class="panel how hidden" id="howPanel">
         <ol>
-          <li>MT5 → <b>View → Strategy Tester</b> (Ctrl+R).</li>
-          <li>Expert: <b>BatmanGold</b> · Symbol: <b>XAUUSD</b> · Timeframe: <b>M15</b>.</li>
-          <li>Modelling: <b>Every tick based on real ticks</b> · pick dates (e.g. last 3 months).</li>
-          <li>Deposit = your FTMO account size, then <b>Start</b>.</li>
-          <li>When it finishes the run appears here automatically. Live trading on the chart keeps running untouched.</li>
+          <li><b>From here:</b> pick symbol, timeframes, dates and model in <b>New backtest</b>, press <b>Run</b>. Each timeframe runs one after another in MT5's Strategy Tester on MT5's own history.</li>
+          <li><b>From MT5:</b> <b>View → Strategy Tester</b> → Expert <b>BatmanGold</b>, symbol XAUUSD, any timeframe, any dates → <b>Start</b>.</li>
+          <li>Either way, when the run finishes it shows up in <b>Runs</b> below automatically (the list refreshes every few seconds).</li>
+          <li>Portal runs need MT5 closed (MT5 allows one copy at a time). Tick <b>Close MT5 during the run</b> to let the portal close it and reopen it after; a live EA on a chart stops while MT5 is closed.</li>
         </ol>
+      </div>
+
+      <div class="panel newbt" id="newBt">
+        <div class="panel-h"><h2><span class="dot bt"></span>New backtest</h2><span class="sub" id="mt5State"></span></div>
+        <form id="btForm" class="btform" autocomplete="off">
+          <label>Symbol<input name="symbol" id="fSymbol" maxlength="32" required></label>
+          <div class="fgroup"><span>Timeframes</span><div class="chips" id="fTfs"></div></div>
+          <label>From<input type="date" name="from" id="fFrom" required></label>
+          <label>To<input type="date" name="to" id="fTo" required></label>
+          <label>Model<select name="model" id="fModel">
+            <option value="real_ticks">Every tick based on real ticks</option>
+            <option value="every_tick">Every tick (generated)</option>
+            <option value="ohlc_m1">1-minute OHLC (fast)</option>
+            <option value="open_prices">Open prices only (fastest)</option>
+          </select></label>
+          <label>Deposit (USD)<input type="number" name="deposit" id="fDeposit" min="100" max="10000000" step="100" required></label>
+          <label>Leverage<select name="leverage" id="fLev"></select></label>
+          <label class="check"><input type="checkbox" id="fClose"> Close MT5 during the run and reopen it after</label>
+          <div class="factions"><button class="btn go" type="submit" id="runBtn">▶ Run backtest</button></div>
+        </form>
+        <div class="jobs" id="jobList"></div>
       </div>
 
       <div class="bt-layout">
         <div class="panel runs"><div class="panel-h"><h3>Runs</h3><span class="sub" id="runCount"></span></div><div id="runList" class="run-list"></div></div>
         <div class="bt-detail" id="btDetail">
-          <div class="panel empty-big">Run a backtest in MT5 and it will show up here.</div>
+          <div class="panel empty-big">Press Run above, or start the Strategy Tester in MT5: the run shows up here when it finishes.</div>
         </div>
       </div>
     </div>

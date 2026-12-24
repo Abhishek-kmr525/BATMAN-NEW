@@ -23,7 +23,7 @@
 
 //--- Strategy
 input group "Strategy"
-input ENUM_TIMEFRAMES InpTF          = PERIOD_M15; // Signal timeframe
+input ENUM_TIMEFRAMES InpTF          = PERIOD_CURRENT; // Signal timeframe (Current = chart / tester timeframe)
 input int             InpFastEMA     = 20;         // Fast EMA period
 input int             InpSlowEMA     = 50;         // Slow EMA period
 input int             InpATRPeriod   = 14;         // ATR period
@@ -61,11 +61,13 @@ input int             InpFridayCloseHour = 21;     // Friday: close everything f
 input group "System"
 input long            InpMagic       = 770077;     // Magic number
 input string          InpFolder      = "batman";   // Folder inside MT5 Common\Files
+input string          InpRunTag      = "";         // Backtest tag (set by the portal; leave empty)
 
 //--- Globals
 CTrade   trade;
 int      hFast = INVALID_HANDLE, hSlow = INVALID_HANDLE, hATR = INVALID_HANDLE;
 bool     isTester   = false;
+ENUM_TIMEFRAMES sigTF = PERIOD_M15; // resolved signal timeframe
 double   initBal    = 0;      // initial balance used for % limits
 double   dayStartBal = 0;     // balance at start of current server day
 int      dayKey     = 0;      // yyyymmdd of current server day
@@ -158,6 +160,15 @@ void WriteText(const string path, const string text)
    FileClose(h);
   }
 
+void WriteLines(const string path, const string header, const string &rows[])
+  {
+   int h = FileOpen(path, FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON);
+   if(h == INVALID_HANDLE) { Print("[BATMAN] cannot write ", path, " err ", GetLastError()); return; }
+   FileWriteString(h, header + "\n");
+   for(int i = 0; i < ArraySize(rows); i++) FileWriteString(h, rows[i] + "\n");
+   FileClose(h);
+  }
+
 int CountMyPositions()
   {
    int c = 0;
@@ -185,6 +196,10 @@ void CloseAll(const string why)
 //--- money lost per 1.0 lot if price moves `dist` against us
 double LossPerLot(const double dist)
   {
+   // Exact money loss of 1 lot over 'dist' price units (handles contract size and currency)
+   double px = SymbolInfoDouble(_Symbol, SYMBOL_BID), p = 0;
+   if(px > dist && dist > 0 && OrderCalcProfit(ORDER_TYPE_BUY, _Symbol, 1.0, px, px - dist, p) && p < 0)
+      return -p;
    double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
    double tickVal  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
    if(tickVal <= 0) tickVal = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
@@ -236,12 +251,13 @@ void StartDay()
 int OnInit()
   {
    isTester = (bool)MQLInfoInteger(MQL_TESTER);
+   sigTF = (InpTF == PERIOD_CURRENT) ? (ENUM_TIMEFRAMES)_Period : InpTF;
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(50);
 
-   hFast = iMA(_Symbol, InpTF, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
-   hSlow = iMA(_Symbol, InpTF, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
-   hATR  = iATR(_Symbol, InpTF, InpATRPeriod);
+   hFast = iMA(_Symbol, sigTF, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
+   hSlow = iMA(_Symbol, sigTF, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
+   hATR  = iATR(_Symbol, sigTF, InpATRPeriod);
    if(hFast == INVALID_HANDLE || hSlow == INVALID_HANDLE || hATR == INVALID_HANDLE)
      { Print("[BATMAN] indicator handle failed"); return INIT_FAILED; }
 
@@ -270,7 +286,7 @@ int OnInit()
      }
 
    StartDay();
-   Log("Started on " + _Symbol + " " + EnumToString(InpTF) + (isTester ? " [TESTER]" : " [LIVE]") +
+   Log("Started on " + _Symbol + " " + EnumToString(sigTF) + (isTester ? " [TESTER]" : " [LIVE]") +
        ", initial balance " + DoubleToString(initBal, 2) + (paused ? ", PAUSED" : ""));
    if(!isTester) WriteStatus(false);
    return INIT_SUCCEEDED;
@@ -355,14 +371,14 @@ void OnTick()
   {
    CheckGuards();
 
-   datetime bar = iTime(_Symbol, InpTF, 0);
+   datetime bar = iTime(_Symbol, sigTF, 0);
    if(bar == 0 || bar == lastBar) return;
    lastBar = bar;
 
    if(isTester)
      {
       int n = ArraySize(btEquity);
-      ArrayResize(btEquity, n + 1);
+      ArrayResize(btEquity, n + 1, 20000);
       double eq = AccountInfoDouble(ACCOUNT_EQUITY);
       btEquity[n] = Iso(TimeCurrent()) + "," + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) + "," +
                     DoubleToString(eq, 2) + "," + DoubleToString(btPeakEq > 0 ? (btPeakEq - eq) / btPeakEq * 100.0 : 0, 2);
@@ -584,7 +600,7 @@ void WriteStatus(const bool stopping)
          ",\"currency\":\"" + AccountInfoString(ACCOUNT_CURRENCY) + "\"" +
          ",\"balance\":" + DoubleToString(bal, 2) + ",\"equity\":" + DoubleToString(eq, 2) +
          ",\"initial_balance\":" + DoubleToString(initBal, 2) + ",\"day_start_balance\":" + DoubleToString(dayStartBal, 2) + "},";
-   js += "\"symbol\":\"" + _Symbol + "\",\"timeframe\":\"" + EnumToString(InpTF) + "\",";
+   js += "\"symbol\":\"" + _Symbol + "\",\"timeframe\":\"" + EnumToString(sigTF) + "\",";
    js += "\"trades_today\":" + (string)tradesToday + ",";
    js += "\"limits\":{\"max_trades_day\":" + (string)InpMaxTradesDay +
          ",\"ea_daily_stop_pct\":" + DoubleToString(InpDailyStopPct, 2) +
@@ -603,12 +619,19 @@ void WriteStatus(const bool stopping)
 //+------------------------------------------------------------------+
 //| Tester: write results/<run_id>/ (docs/DATA_FORMATS.md)           |
 //+------------------------------------------------------------------+
+string TfName(ENUM_TIMEFRAMES tf)
+  {
+   string n = EnumToString(tf);
+   StringReplace(n, "PERIOD_", "");
+   return n;
+  }
+
 void WriteBacktest()
   {
    datetime endT = TimeCurrent();
    string from = TimeToString(btFirstTime, TIME_DATE); StringReplace(from, ".", "-");
    string to   = TimeToString(endT, TIME_DATE);        StringReplace(to, ".", "-");
-   string runId = from + "_to_" + to + "_ema" + (string)InpFastEMA + "-" + (string)InpSlowEMA + "_" + _Symbol + "_" + (string)(GetTickCount() % 100000);
+   string runId = from + "_to_" + to + "_" + TfName(sigTF) + "_ema" + (string)InpFastEMA + "-" + (string)InpSlowEMA + "_" + _Symbol + "_" + (string)(GetTickCount() % 100000);
    string dir = InpFolder + "\\results\\" + runId;
    FolderCreate(InpFolder, FILE_COMMON);
    FolderCreate(InpFolder + "\\results", FILE_COMMON);
@@ -631,9 +654,7 @@ void WriteBacktest()
    WriteText(dir + "\\trades.csv", t);
 
    // equity.csv
-   string e = "time,balance,equity,drawdown_pct\n";
-   for(int i = 0; i < ArraySize(btEquity); i++) e += btEquity[i] + "\n";
-   WriteText(dir + "\\equity.csv", e);
+   WriteLines(dir + "\\equity.csv", "time,balance,equity,drawdown_pct", btEquity);
 
    double net = AccountInfoDouble(ACCOUNT_BALANCE) - initBal;
    double pf  = gross_loss > 0 ? gross_win / gross_loss : (gross_win > 0 ? 999 : 0);
@@ -643,7 +664,10 @@ void WriteBacktest()
    js += "\"run_id\":\"" + runId + "\",";
    js += "\"created_at\":\"" + Iso(TimeLocal()) + "\",";
    js += "\"source\":\"mt5-strategy-tester\",";
-   js += "\"strategy\":{\"name\":\"ema-cross\",\"version\":\"1.0\",\"params\":{\"timeframe\":\"" + EnumToString(InpTF) +
+   js += "\"timeframe\":\"" + TfName(sigTF) + "\",";
+   js += "\"tag\":\"" + JsonEsc(InpRunTag) + "\",";
+   js += "\"server\":\"" + JsonEsc(AccountInfoString(ACCOUNT_SERVER)) + "\",";
+   js += "\"strategy\":{\"name\":\"ema-cross\",\"version\":\"1.0\",\"params\":{\"timeframe\":\"" + EnumToString(sigTF) +
          "\",\"fast_ema\":" + (string)InpFastEMA + ",\"slow_ema\":" + (string)InpSlowEMA +
          ",\"atr_period\":" + (string)InpATRPeriod + ",\"sl_atr_mult\":" + DoubleToString(InpSLATRMult, 2) +
          ",\"rr\":" + DoubleToString(InpRR, 2) + ",\"session\":\"" + (string)InpStartHour + "-" + (string)InpEndHour + "\"}},";

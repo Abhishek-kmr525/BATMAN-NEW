@@ -38,6 +38,26 @@ The MT5 data folder is detected automatically. If the portal says "EA not found"
 BATMAN_DATA_DIR="/path/to/MetaQuotes/Terminal/Common/Files/batman" ./.venv/bin/python server.py
 ```
 
+## Backtests
+
+Every backtest runs in MT5's own Strategy Tester on MT5's own history (the broker you are logged in to). There are two ways to start one, and both end up on the **Backtest** page by themselves: the run list refreshes every 3 s, and a new run is selected automatically.
+
+**From the portal:** Backtest → **New backtest**
+1. Symbol (default `XAUUSD`; use your broker's exact name, e.g. with a suffix).
+2. One or more timeframes (M1 … D1). Each one becomes its own run, and they run one after another.
+3. From / To dates (default: the last year up to today), model (default *Every tick based on real ticks*; *1-minute OHLC* is much faster), deposit and leverage.
+4. **Run backtest**. The job list shows queued / running / done / failed and the elapsed time. When a run is done, *view result →* opens it.
+
+The portal writes a tester `.ini` and starts `terminal64.exe /config:<ini>` (through MT5's wine on macOS), with `ShutdownTerminal=1`. MT5 allows only one copy at a time, so **MT5 must be closed** for a portal run. Either close it yourself, or tick **Close MT5 during the run and reopen it after**. A live EA on a chart stops while MT5 is closed.
+
+**From MT5:** View → Strategy Tester → Expert *BatmanGold*, any symbol / timeframe / dates → Start. Nothing else is needed.
+
+The EA's signal timeframe defaults to *Current*, so it follows the chart or tester timeframe. Each `run.json` records `timeframe`, the date range, the server and, for portal runs, a `tag` that links it to the job.
+
+The tester syncs history with the broker before each run. If MT5 cannot log in (expired demo or wrong password), it waits about 8 minutes and then tests on the history already on this Mac, which may stop months before today. Log in to a working account to test right up to today.
+
+Settings (env vars): `BATMAN_MT5_DIR` (folder with `terminal64.exe`), `BATMAN_WINE`, `BATMAN_WINEPREFIX`. On macOS the defaults match the official MetaTrader 5 app.
+
 ## Passcode
 
 - Stored only as a salted PBKDF2 hash in `portal/.passcode.json` (git-ignored).

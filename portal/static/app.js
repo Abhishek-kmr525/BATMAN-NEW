@@ -274,16 +274,25 @@ async function renderLive() {
   tradesTable($('#liveTrades'), tr.body.trades);
 }
 
-let selectedRun = null, runsCache = [];
+let selectedRun = null, runsCache = [], knownRuns = null;
+const runTf = (x) => x.timeframe || String(x.strategy?.params?.timeframe || '').replace('PERIOD_', '');
 async function renderBacktest() {
+  renderJobs();
   const r = await api('/api/backtests'); runsCache = r.body || [];
+  // a run that just finished (portal or MT5 Strategy Tester) gets selected automatically
+  const ids = new Set(runsCache.map((x) => x._id));
+  if (knownRuns) {
+    const fresh = runsCache.find((x) => !knownRuns.has(x._id));
+    if (fresh) { selectedRun = fresh._id; toast('New backtest result: ' + runTf(fresh)); }
+  }
+  knownRuns = ids;
   $('#runCount').textContent = runsCache.length ? runsCache.length + ' runs' : '';
   if (!runsCache.length) { $('#runList').innerHTML = '<div class="sub">No runs yet</div>'; return; }
   if (!selectedRun || !runsCache.find((x) => x._id === selectedRun)) selectedRun = runsCache[0]._id;
   $('#runList').innerHTML = runsCache.map((x) => {
     const m = x.metrics || {}, pc = x.prop_check || {};
     return `<div class="run ${x._id === selectedRun ? 'active' : ''}" data-id="${esc(x._id)}">
-      <div class="t"><span>${esc(x.period?.from)} → ${esc(x.period?.to)}</span><span class="${cls(m.net_profit)}">${signed(m.net_profit_pct, '%')}</span></div>
+      <div class="t"><span><span class="tfb">${esc(runTf(x))}</span>${esc(x.period?.from)} → ${esc(x.period?.to)}</span><span class="${cls(m.net_profit)}">${signed(m.net_profit_pct, '%')}</span></div>
       <div class="m">${esc((x.symbols || []).join(','))} · ${esc(x.strategy?.name)} · ${m.trades ?? 0} tr · ${pc.passed ? '✓ rules' : '✕ breach'}</div></div>`;
   }).join('');
   await renderRun(selectedRun);
@@ -321,6 +330,52 @@ async function renderRun(id) {
   lineChart('cRunEq', d.equity, '#a78bfa');
   tradesTable($('#runTrades'), d.trades, 1000);
 }
+
+// ------------------------------------------------------------ new backtest (portal -> MT5 Strategy Tester)
+let testerCfg = null;
+async function initBtForm() {
+  if (testerCfg) return;
+  const c = (await api('/api/tester/config')).body; if (!c) return;
+  testerCfg = c; const d = c.defaults;
+  $('#fSymbol').value = d.symbol; $('#fFrom').value = d.from; $('#fTo').value = d.to; $('#fTo').max = d.to;
+  $('#fModel').value = d.model; $('#fDeposit').value = d.deposit;
+  $('#fLev').innerHTML = c.leverages.map((l) => `<option ${l === d.leverage ? 'selected' : ''}>${l}</option>`).join('');
+  $('#fTfs').innerHTML = c.timeframes.map((t) => `<label><input type="checkbox" value="${t}" ${d.timeframes.includes(t) ? 'checked' : ''}><span>${t}</span></label>`).join('');
+}
+const fmtSec = (s) => s == null ? '' : s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+const MODEL_TXT = { real_ticks: 'real ticks', every_tick: 'every tick', ohlc_m1: '1-min OHLC', open_prices: 'open prices' };
+async function renderJobs() {
+  await initBtForm();
+  const r = (await api('/api/tester/jobs')).body; if (!r) return;
+  $('#mt5State').innerHTML = !testerCfg?.mt5_found ? '<span class="neg">MT5 not found</span>' : r.mt5_running ? 'MT5 is open' : 'MT5 closed · ready';
+  $('#jobList').innerHTML = r.jobs.slice(0, 12).map((j) => {
+    const tag = { queued: '', running: 'amber', done: 'green', failed: 'red', cancelled: '' }[j.status];
+    const right = j.status === 'done' && j.run_id ? `<a data-open="${esc(j.run_id)}">view result →</a>`
+      : j.status === 'queued' ? `<a data-cancel="${esc(j.id)}">cancel</a>` : '';
+    return `<div class="job"><span class="tf">${esc(j.timeframe)}</span>
+      <span>${esc(j.symbol)} · ${esc(j.from)} → ${esc(j.to)} · ${esc(MODEL_TXT[j.model] || j.model)} · $${Number(j.deposit).toLocaleString('en-US')}${j.note ? ' · <span class="sub">' + esc(j.note) + '</span>' : ''}</span>
+      <span class="sub">${fmtSec(j.elapsed)}</span><span><span class="tag ${tag}">${esc(j.status)}</span> ${right}</span>
+      ${j.status === 'running' ? '<div class="bar"><i></i></div>' : ''}${j.error ? `<div class="err">${esc(j.error)}</div>` : ''}</div>`;
+  }).join('');
+}
+$('#jobList').addEventListener('click', async (e) => {
+  const o = e.target.closest('[data-open]'), c = e.target.closest('[data-cancel]');
+  if (o) { selectedRun = o.dataset.open; renderBacktest(); }
+  if (c) { await api(`/api/tester/jobs/${encodeURIComponent(c.dataset.cancel)}/cancel`, { method: 'POST', body: '{}' }); renderJobs(); }
+});
+$('#btForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const tfs = $$('#fTfs input:checked').map((i) => i.value);
+  if (!tfs.length) return toast('Pick at least one timeframe');
+  const body = { symbol: $('#fSymbol').value.trim(), timeframes: tfs, from: $('#fFrom').value, to: $('#fTo').value,
+    model: $('#fModel').value, deposit: Number($('#fDeposit').value), leverage: $('#fLev').value, close_mt5: $('#fClose').checked };
+  $('#runBtn').disabled = true;
+  try {
+    const r = await api('/api/tester/run', { method: 'POST', body: JSON.stringify(body) });
+    toast(r.ok ? `Queued ${tfs.length} run${tfs.length > 1 ? 's' : ''}: ${tfs.join(', ')}` : (r.body && r.body.error) || 'Failed');
+    renderJobs();
+  } finally { $('#runBtn').disabled = false; }
+});
 
 // ------------------------------------------------------------ controls
 $$('.controls [data-cmd]').forEach((b) => b.addEventListener('click', async () => {

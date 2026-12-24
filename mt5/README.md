@@ -17,7 +17,11 @@
 
 ## Run a backtest
 
-**View → Strategy Tester** → Expert `BatmanGold`, symbol XAUUSD, M15, *Every tick based on real ticks*, deposit = account size → Start. The run appears in the portal's Backtest page when it finishes. Live trading on the chart is not affected.
+**View → Strategy Tester** → Expert `BatmanGold`, symbol XAUUSD, any timeframe, *Every tick based on real ticks*, deposit = account size → Start. The run appears on the portal's Backtest page by itself when it finishes. Live trading on the chart is not affected.
+
+You can also start runs from the portal (Backtest → New backtest); see `portal/README.md`.
+
+The *Signal timeframe* input defaults to *Current*, so signals follow the chart or tester timeframe (attach it to an M15 chart for M15 trading).
 
 ## Guards
 

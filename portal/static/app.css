@@ -172,3 +172,28 @@ tr:hover td{background:rgba(255,255,255,.02)}
 @media (max-width:1100px){.kpis.wide{grid-template-columns:repeat(3,1fr)}.live-hero{grid-template-columns:1fr}.controls{flex-direction:row;flex-wrap:wrap}}
 @media (max-width:900px){.app{grid-template-columns:1fr}.side{position:static;height:auto;flex-direction:row;align-items:center;flex-wrap:wrap}nav{flex-direction:row}.side-foot{margin:0 0 0 auto;flex-direction:row}.split,.bt-layout{grid-template-columns:1fr}.main{padding:18px}}
 @media (max-width:420px){.vault-door{transform:scale(.85)}.keypad{grid-template-columns:repeat(3,64px)}.keypad button{height:64px}}
+
+/* ---- new backtest panel ---- */
+.newbt{margin-bottom:18px}
+.btform{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 14px;align-items:end}
+.btform label,.btform .fgroup{display:flex;flex-direction:column;gap:6px;font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}
+.btform .fgroup{grid-column:span 3}
+.btform input,.btform select{background:var(--panel2);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:9px 10px;font:500 14px var(--font);color-scheme:dark}
+.btform input:focus,.btform select:focus{outline:none;border-color:var(--goldd)}
+.btform label.check{flex-direction:row;align-items:center;gap:8px;text-transform:none;letter-spacing:0;font-size:13px;grid-column:span 3}
+.btform .factions{display:flex;justify-content:flex-end}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chips label{flex-direction:row;cursor:pointer}
+.chips input{display:none}
+.chips span{padding:7px 12px;border-radius:999px;border:1px solid var(--line);background:var(--panel2);color:var(--mut);font:600 12px var(--mono);text-transform:none}
+.chips input:checked+span{color:var(--gold);border-color:var(--goldd);background:rgba(245,197,24,.1)}
+.jobs{margin-top:14px;display:flex;flex-direction:column;gap:8px}
+.job{display:grid;grid-template-columns:70px 1fr auto auto;gap:12px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);font-size:13px}
+.job .tf{font:600 13px var(--mono);color:var(--gold)}
+.job .err{grid-column:1/-1;color:var(--red);font-size:12px}
+.job .bar{grid-column:1/-1;height:3px;border-radius:3px;background:var(--line);overflow:hidden}
+.job .bar i{display:block;height:100%;width:35%;background:var(--violet);animation:slide 1.4s linear infinite}
+.job a{color:var(--violet);cursor:pointer}
+@keyframes slide{from{transform:translateX(-100%)}to{transform:translateX(300%)}}
+.run .tfb{font:600 11px var(--mono);color:var(--gold);margin-right:6px}
+@media (max-width:1100px){.btform{grid-template-columns:repeat(2,minmax(0,1fr))}.btform .fgroup,.btform label.check{grid-column:span 2}}

@@ -12,15 +12,23 @@ Environment variables (all optional):
                       (auto-detected on macOS and Windows if not set)
     BATMAN_PORT       port, default 8050
     BATMAN_HOST       bind address, default 127.0.0.1 (this computer only)
+    BATMAN_MT5_DIR    MT5 install folder (with terminal64.exe), for portal-started backtests
+    BATMAN_WINE       wine binary used to start MT5 on macOS
+    BATMAN_WINEPREFIX wine prefix of the MT5 install on macOS
 """
 
 import csv
+import datetime as dt
 import glob
 import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
+import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
 
@@ -292,6 +300,300 @@ def api_backtest(run_id):
             return jsonify(run=run_summary(p), trades=trades[::-1], equity=downsample(read_csv(p / "equity.csv")),
                            stats=trade_stats(trades))
     abort(404)
+
+
+# ---------------------------------------------------------------- tester runner
+# Starts MT5 Strategy Tester runs from the portal: writes a tester .ini and
+# launches terminal64.exe /config:<ini> (through wine on macOS). The EA writes
+# results/<run_id>/ at the end of each run exactly like a manual tester run.
+
+IS_MAC = sys.platform == "darwin"
+WINEPREFIX = Path(os.environ.get(
+    "BATMAN_WINEPREFIX", "~/Library/Application Support/net.metaquotes.wine.metatrader5")).expanduser()
+WINE = Path(os.environ.get("BATMAN_WINE", "/Applications/MetaTrader 5.app/Contents/SharedSupport/wine/bin/wine"))
+MT5_DIR = Path(os.environ.get(
+    "BATMAN_MT5_DIR",
+    WINEPREFIX / "drive_c/Program Files/MetaTrader 5" if IS_MAC else r"C:\Program Files\MetaTrader 5")).expanduser()
+MT5_APP_NAME = "MetaTrader 5"
+
+TIMEFRAMES = {"M1": "M1", "M5": "M5", "M15": "M15", "M30": "M30", "H1": "H1", "H4": "H4", "D1": "D1"}
+MODELS = {"real_ticks": 4, "every_tick": 0, "ohlc_m1": 1, "open_prices": 2}
+LEVERAGES = {"1:30", "1:50", "1:100", "1:200", "1:500"}
+SYMBOL_RE = re.compile(r"^[A-Za-z0-9._#+\-]{1,32}$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+JOB_TIMEOUT = 4 * 3600
+MAX_QUEUE = 20
+
+JOBS = []
+JOBS_LOCK = threading.Lock()
+JOBS_WAKE = threading.Event()
+
+
+def _win_path(p):
+    """Mac path inside the wine prefix -> C:\\... path for terminal64.exe."""
+    if not IS_MAC:
+        return str(p)
+    rel = Path(p).relative_to(WINEPREFIX / "drive_c")
+    return "C:\\" + "\\".join(rel.parts)
+
+
+def mt5_installed():
+    return (MT5_DIR / "terminal64.exe").exists() and (not IS_MAC or WINE.exists())
+
+
+def mt5_running():
+    try:
+        if IS_MAC:
+            return subprocess.run(["pgrep", "-f", "terminal64.exe"], capture_output=True).returncode == 0
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq terminal64.exe"], capture_output=True, text=True).stdout
+        return "terminal64.exe" in out
+    except OSError:
+        return False
+
+
+def mt5_quit(timeout=90):
+    if IS_MAC:
+        env = dict(os.environ, WINEPREFIX=str(WINEPREFIX), WINEDEBUG="-all")
+        subprocess.run([str(WINE), "taskkill", "/IM", "terminal64.exe"], capture_output=True, env=env, timeout=60)
+    else:
+        subprocess.run(["taskkill", "/IM", "terminal64.exe"], capture_output=True)
+    end = time.time() + timeout
+    while time.time() < end:
+        if not mt5_running():
+            return True
+        time.sleep(2)
+    return False
+
+
+def mt5_open():
+    try:
+        if IS_MAC:
+            subprocess.Popen(["open", "-a", MT5_APP_NAME])
+        else:
+            subprocess.Popen([str(MT5_DIR / "terminal64.exe")], cwd=str(MT5_DIR))
+    except OSError:
+        pass
+
+
+def tester_log_tail(n=6):
+    f = MT5_DIR / "Tester" / "logs" / (dt.date.today().strftime("%Y%m%d") + ".log")
+    try:
+        lines = f.read_bytes().decode("utf-16", errors="ignore").splitlines()
+    except OSError:
+        return []
+    out = []
+    for ln in lines[-n:]:
+        parts = ln.split("\t")
+        out.append(parts[-1].strip() if parts else ln)
+    return out
+
+
+def _ini_text(job):
+    d = lambda s: s.replace("-", ".")
+    lines = [
+        "[Tester]",
+        "Expert=BatmanGold.ex5",
+        f"Symbol={job['symbol']}",
+        f"Period={job['timeframe']}",
+        f"Model={MODELS[job['model']]}",
+        "Optimization=0",
+        f"FromDate={d(job['from'])}",
+        f"ToDate={d(job['to'])}",
+        "ForwardMode=0",
+        f"Deposit={job['deposit']}",
+        "Currency=USD",
+        f"Leverage={job['leverage']}",
+        "ExecutionMode=0",
+        "Visual=0",
+        "ShutdownTerminal=1",
+        "[TesterInputs]",
+        "InpTF=0",                         # PERIOD_CURRENT: signals follow the tester timeframe
+        f"InpRunTag={job['id']}",
+    ]
+    return "\r\n".join(lines) + "\r\n"
+
+
+def _find_result(job):
+    """The results/<run_id>/ folder this job produced (by tag, else newest since start)."""
+    newest = None
+    for p in run_dirs():
+        r = read_json(p / "run.json") or {}
+        if r.get("tag") == job["id"]:
+            return p.name
+        if newest is None and p.stat().st_mtime >= job["started_at"] - 5:
+            newest = p.name
+    return newest
+
+
+def _set(job, **kw):
+    with JOBS_LOCK:
+        job.update(kw)
+
+
+def _run_job(job):
+    if not mt5_installed():
+        return _set(job, status="failed", error=f"MT5 not found in {MT5_DIR}")
+    if mt5_running():
+        if not job["close_mt5"]:
+            return _set(job, status="failed",
+                        error="MT5 is open. Close MT5 (or tick 'Close MT5 during the run') and press Run again. "
+                              "You can also run it from MT5's Strategy Tester: results show here automatically.")
+        _set(job, status="running", note="Closing MT5…")
+        if not mt5_quit():
+            return _set(job, status="failed", error="Could not close MT5. Close it yourself and run again.")
+        job["reopen_mt5"] = True
+
+    ini = MT5_DIR / f"batman_portal_{job['id']}.ini"
+    ini.write_text(_ini_text(job), encoding="ascii")
+    env = dict(os.environ, WINEPREFIX=str(WINEPREFIX), WINEDEBUG="-all")
+    cmd = ([str(WINE)] if IS_MAC else []) + [
+        str(MT5_DIR / "terminal64.exe") if not IS_MAC else "terminal64.exe", "/config:" + _win_path(ini)]
+    _set(job, status="running", note="MT5 Strategy Tester running…", started_at=time.time())
+    try:
+        proc = subprocess.Popen(cmd, cwd=str(MT5_DIR), env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.time() + JOB_TIMEOUT
+        try:
+            proc.wait(timeout=JOB_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            return _set(job, status="failed", error=f"Timed out after {JOB_TIMEOUT // 3600} h")
+        # MT5 may install an update and restart itself with the same /config: wait for that copy too
+        time.sleep(5)
+        while mt5_running():
+            if time.time() > deadline:
+                mt5_quit()
+                return _set(job, status="failed", error=f"Timed out after {JOB_TIMEOUT // 3600} h")
+            time.sleep(3)
+    except OSError as e:
+        return _set(job, status="failed", error=f"Could not start MT5: {e}")
+    finally:
+        try:
+            ini.unlink()
+        except OSError:
+            pass
+
+    time.sleep(2)
+    _dir_cache["t"] = 0
+    run_id = _find_result(job)
+    if run_id:
+        _set(job, status="done", run_id=run_id, note="")
+    else:
+        _set(job, status="failed",
+             error="MT5 closed but the EA wrote no results. Last tester lines: " + " | ".join(tester_log_tail(3)))
+
+
+def _worker():
+    while True:
+        job = None
+        with JOBS_LOCK:
+            job = next((j for j in JOBS if j["status"] == "queued"), None)
+        if not job:
+            JOBS_WAKE.wait(5)
+            JOBS_WAKE.clear()
+            continue
+        try:
+            _run_job(job)
+        except Exception as e:                       # keep the worker alive
+            _set(job, status="failed", error=str(e))
+        finally:
+            _set(job, finished_at=time.time())
+        with JOBS_LOCK:
+            more = any(j["status"] == "queued" for j in JOBS)
+            reopen = any(j.get("reopen_mt5") for j in JOBS if j["status"] in ("done", "failed"))
+        if not more and reopen:
+            with JOBS_LOCK:
+                for j in JOBS:
+                    j.pop("reopen_mt5", None)
+            mt5_open()
+
+
+threading.Thread(target=_worker, daemon=True, name="tester-worker").start()
+
+
+def _public(job):
+    j = {k: v for k, v in job.items() if k != "reopen_mt5"}
+    if job["status"] == "running" and job.get("started_at"):
+        j["elapsed"] = int(time.time() - job["started_at"])
+    elif job.get("started_at") and job.get("finished_at"):
+        j["elapsed"] = int(job["finished_at"] - job["started_at"])
+    return j
+
+
+@app.get("/api/tester/config")
+def api_tester_config():
+    today = dt.date.today()
+    return jsonify(mt5_found=mt5_installed(), mt5_running=mt5_running(), mt5_dir=str(MT5_DIR),
+                   timeframes=list(TIMEFRAMES), models=list(MODELS), leverages=sorted(LEVERAGES, key=lambda x: int(x[2:])),
+                   defaults=dict(symbol="XAUUSD", timeframes=["M15"], model="real_ticks", deposit=10000,
+                                 leverage="1:100", **{"from": (today - dt.timedelta(days=365)).isoformat(),
+                                                      "to": today.isoformat()}))
+
+
+@app.get("/api/tester/jobs")
+def api_tester_jobs():
+    with JOBS_LOCK:
+        return jsonify(jobs=[_public(j) for j in reversed(JOBS[-50:])], mt5_running=mt5_running())
+
+
+@app.post("/api/tester/run")
+def api_tester_run():
+    if not request.is_json:
+        abort(415)
+    b = request.get_json(silent=True) or {}
+    err = lambda m: (jsonify(ok=False, error=m), 400)
+    symbol = str(b.get("symbol", "")).strip()
+    if not SYMBOL_RE.match(symbol):
+        return err("Invalid symbol")
+    tfs = b.get("timeframes")
+    if not isinstance(tfs, list) or not tfs or any(t not in TIMEFRAMES for t in tfs):
+        return err("Pick one or more timeframes")
+    tfs = [t for t in TIMEFRAMES if t in tfs]                      # dedupe, fixed order
+    model = b.get("model")
+    if model not in MODELS:
+        return err("Invalid model")
+    lev = b.get("leverage", "1:100")
+    if lev not in LEVERAGES:
+        return err("Invalid leverage")
+    f, t = str(b.get("from", "")), str(b.get("to", ""))
+    try:
+        if not (DATE_RE.match(f) and DATE_RE.match(t)):
+            raise ValueError
+        df, dtt = dt.date.fromisoformat(f), dt.date.fromisoformat(t)
+    except ValueError:
+        return err("Dates must be YYYY-MM-DD")
+    if df >= dtt or dtt > dt.date.today() + dt.timedelta(days=1) or (dtt - df).days > 3660:
+        return err("Date range must be From < To, up to today, at most 10 years")
+    try:
+        deposit = int(b.get("deposit", 10000))
+    except (TypeError, ValueError):
+        return err("Deposit must be a number")
+    if not 100 <= deposit <= 10_000_000:
+        return err("Deposit must be 100 to 10,000,000")
+    close_mt5 = b.get("close_mt5") is True
+    with JOBS_LOCK:
+        if sum(j["status"] in ("queued", "running") for j in JOBS) + len(tfs) > MAX_QUEUE:
+            return err("Too many runs queued")
+        new = []
+        for tf in tfs:
+            job = dict(id=secrets.token_hex(4), symbol=symbol, timeframe=tf, model=model, leverage=lev,
+                       deposit=deposit, close_mt5=close_mt5, status="queued", created_at=time.time(),
+                       started_at=None, finished_at=None, run_id=None, error=None, note="",
+                       **{"from": f, "to": t})
+            JOBS.append(job)
+            new.append(_public(job))
+    JOBS_WAKE.set()
+    return jsonify(ok=True, jobs=new)
+
+
+@app.post("/api/tester/jobs/<job_id>/cancel")
+def api_tester_cancel(job_id):
+    with JOBS_LOCK:
+        for j in JOBS:
+            if j["id"] == job_id and j["status"] == "queued":
+                j.update(status="cancelled", finished_at=time.time())
+                return jsonify(ok=True)
+    return jsonify(ok=False, error="Only queued runs can be cancelled"), 409
 
 
 # ---------------------------------------------------------------- overview
