@@ -116,7 +116,7 @@ nav a.active{background:linear-gradient(90deg,rgba(245,197,24,.14),rgba(245,197,
 .bar .fill{height:100%;border-radius:99px;background:linear-gradient(90deg,var(--green),var(--amber),var(--red));transition:width .6s}
 .bar .mark{position:absolute;top:-4px;width:2px;height:16px;background:var(--red);border-radius:2px}
 .bar .mark.ea{background:var(--amber)}
-.bt-meta{margin-top:14px;font-size:12px;color:var(--mut);line-height:1.7}
+.bt-meta{overflow-wrap:anywhere;margin-top:14px;font-size:12px;color:var(--mut);line-height:1.7}
 .bt-meta b{color:var(--txt);font-weight:500}
 
 .chart{height:240px;position:relative}
@@ -142,7 +142,7 @@ tr:hover td{background:rgba(255,255,255,.02)}
 @keyframes spinglow{50%{box-shadow:0 0 60px rgba(34,211,138,.5),inset 0 0 40px rgba(34,211,138,.25)}}
 .orb-txt{font-weight:700;letter-spacing:.12em;font-size:14px;text-transform:uppercase}
 .live-line{font-size:15px;margin-bottom:12px}
-.checks{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:6px 18px;font-size:13px;color:var(--mut)}
+.checks{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 18px;overflow-wrap:anywhere;font-size:13px;color:var(--mut)}
 .checks li::before{content:'●';margin-right:8px;color:var(--dim)}
 .checks li.ok::before{color:var(--green)} .checks li.bad::before{color:var(--red)} .checks li.warn::before{color:var(--amber)}
 .controls{display:flex;flex-direction:column;gap:8px;min-width:190px}
@@ -197,3 +197,47 @@ tr:hover td{background:rgba(255,255,255,.02)}
 @keyframes slide{from{transform:translateX(-100%)}to{transform:translateX(300%)}}
 .run .tfb{font:600 11px var(--mono);color:var(--gold);margin-right:6px}
 @media (max-width:1100px){.btform{grid-template-columns:repeat(2,minmax(0,1fr))}.btform .fgroup,.btform label.check{grid-column:span 2}}
+
+/* ---- strategies ---- */
+.btform .span2{grid-column:span 2} .btform .all{grid-column:1/-1} .btform label.check.one{grid-column:span 1;padding-bottom:10px}
+.st-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:18px}
+.st-card{display:flex;flex-direction:column}
+.st-card h2{overflow-wrap:anywhere}
+.st-desc{margin:0 0 12px;color:var(--mut);font-size:13px;overflow-wrap:anywhere}
+.st-result{margin:12px 0 16px;font-size:13px} .st-result a{color:var(--violet)}
+.st-group{margin:20px 0 10px;font-size:13px;font-weight:600;color:var(--gold)}
+.st-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto}
+.st-err{min-height:18px;margin:14px 0 8px;font-size:13px}
+@media (max-width:900px){nav{flex-wrap:wrap}}
+@media (max-width:480px){.st-grid{grid-template-columns:1fr}}
+
+#liveKpis:empty{display:none}
+/* ---- live page: everything on one screen, long lists scroll inside their own box ---- */
+@media (min-width:901px){
+  .main:has(#view-live:not(.hidden)){padding-bottom:20px}
+  #view-live{height:calc(100vh - 48px);gap:14px}
+  #view-live>*{flex:none}
+  #view-live .vh p{display:none}
+  #view-live .panel{padding:14px 16px}
+  #view-live .panel-h{margin-bottom:8px}
+  #view-live .live-hero{grid-template-columns:auto minmax(0,1fr) auto;gap:22px}
+  #view-live .state-orb{width:96px;height:96px}
+  #view-live .orb-txt{font-size:11px;letter-spacing:.08em}
+  #view-live .live-line{font-size:14px;margin-bottom:8px;overflow-wrap:anywhere}
+  #view-live .controls{display:grid;grid-template-columns:1fr 1fr;min-width:0}
+  #view-live .controls .btn{padding:9px 12px;font-size:12px}
+  #view-live .kpis.wide{grid-template-columns:repeat(6,minmax(0,1fr))}
+  #view-live th,#view-live td{padding:7px 8px}
+  #view-live .kpi{padding:9px 12px}
+  #view-live .kpi .v{font-size:17px;margin-top:3px}
+  #view-live .live-fill{flex:1 1 0;min-height:150px;display:flex;flex-direction:column}
+  #view-live .split.live-fill{display:grid;grid-template-rows:minmax(0,1fr)}
+  #view-live .split.live-fill>.panel{display:flex;flex-direction:column;min-height:0}
+  #view-live .live-fill .table-wrap,#view-live .console{flex:1;min-height:0;height:auto;max-height:none}
+}
+@media (min-width:901px) and (max-width:1100px){
+  #view-live .checks{grid-template-columns:1fr;gap:3px;font-size:12px}
+  #view-live .kpi{padding:9px 10px} #view-live .kpi .v{font-size:13px} #view-live .kpi .l{font-size:10px;letter-spacing:0}
+  #view-live .split.live-fill{grid-template-columns:460px minmax(0,1fr)}
+  #view-live th,#view-live td{padding:7px 6px}
+}

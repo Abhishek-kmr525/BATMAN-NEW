@@ -15,6 +15,7 @@ Environment variables (all optional):
     BATMAN_MT5_DIR    MT5 install folder (with terminal64.exe), for portal-started backtests
     BATMAN_WINE       wine binary used to start MT5 on macOS
     BATMAN_WINEPREFIX wine prefix of the MT5 install on macOS
+    BATMAN_STORE_DIR  folder for saved strategies, default portal/store
 """
 
 import csv
@@ -33,6 +34,8 @@ import time
 from pathlib import Path
 
 from flask import Flask, abort, jsonify, request, send_from_directory, session
+
+from strategies import DEFAULT_PARAMS, FIELDS, StrategyError, StrategyStore, tester_inputs
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent
@@ -280,16 +283,19 @@ def run_dirs():
     return sorted(dirs, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
-def run_summary(p):
+def run_summary(p, tags=None):
+    """run.json plus, for runs started from a saved strategy, which strategy it was."""
     r = read_json(p / "run.json") or {}
     r["_id"] = p.name
+    r["saved_strategy"] = (STORE.runs() if tags is None else tags).get(r.get("tag"))
     r["_mtime"] = p.stat().st_mtime
     return r
 
 
 @app.get("/api/backtests")
 def api_backtests():
-    return jsonify([run_summary(p) for p in run_dirs()])
+    tags = STORE.runs()
+    return jsonify([run_summary(p, tags) for p in run_dirs()])
 
 
 @app.get("/api/backtests/<run_id>")
@@ -323,6 +329,8 @@ SYMBOL_RE = re.compile(r"^[A-Za-z0-9._#+\-]{1,32}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 JOB_TIMEOUT = 4 * 3600
 MAX_QUEUE = 20
+
+STORE = StrategyStore(os.environ.get("BATMAN_STORE_DIR", ROOT / "store"), TIMEFRAMES, SYMBOL_RE)
 
 JOBS = []
 JOBS_LOCK = threading.Lock()
@@ -409,6 +417,7 @@ def _ini_text(job):
         "[TesterInputs]",
         "InpTF=0",                         # PERIOD_CURRENT: signals follow the tester timeframe
         f"InpRunTag={job['id']}",
+        *tester_inputs(job["strategy"]["params"] if job["strategy"] else DEFAULT_PARAMS),
     ]
     return "\r\n".join(lines) + "\r\n"
 
@@ -570,6 +579,12 @@ def api_tester_run():
         return err("Deposit must be a number")
     if not 100 <= deposit <= 10_000_000:
         return err("Deposit must be 100 to 10,000,000")
+    strategy = None                                                # none = the EA's default settings
+    if b.get("strategy_id"):
+        strategy = STORE.get(b["strategy_id"])
+        if not strategy:
+            return err("This strategy no longer exists")
+        strategy = STORE.snapshot(strategy)                        # a later edit must not change a queued run
     close_mt5 = b.get("close_mt5") is True
     with JOBS_LOCK:
         if sum(j["status"] in ("queued", "running") for j in JOBS) + len(tfs) > MAX_QUEUE:
@@ -577,11 +592,14 @@ def api_tester_run():
         new = []
         for tf in tfs:
             job = dict(id=secrets.token_hex(4), symbol=symbol, timeframe=tf, model=model, leverage=lev,
-                       deposit=deposit, close_mt5=close_mt5, status="queued", created_at=time.time(),
+                       deposit=deposit, close_mt5=close_mt5, strategy=strategy, status="queued", created_at=time.time(),
                        started_at=None, finished_at=None, run_id=None, error=None, note="",
                        **{"from": f, "to": t})
-            JOBS.append(job)
-            new.append(_public(job))
+            new.append(job)
+        if strategy:                                               # saved before the worker can pick a job up
+            STORE.record_runs([j["id"] for j in new], strategy)
+        JOBS.extend(new)
+        new = [_public(j) for j in new]
     JOBS_WAKE.set()
     return jsonify(ok=True, jobs=new)
 
@@ -594,6 +612,46 @@ def api_tester_cancel(job_id):
                 j.update(status="cancelled", finished_at=time.time())
                 return jsonify(ok=True)
     return jsonify(ok=False, error="Only queued runs can be cancelled"), 409
+
+
+# ---------------------------------------------------------------- strategies
+
+@app.errorhandler(StrategyError)
+def strategy_error(e):
+    return jsonify(ok=False, error=str(e)), 400
+
+
+@app.get("/api/strategies")
+def api_strategies():
+    """All strategies, each with its number of backtests and the newest result."""
+    tags, by_strategy = STORE.runs(), {}
+    for p in run_dirs():                                           # newest first
+        r = run_summary(p, tags)
+        if r["saved_strategy"]:
+            by_strategy.setdefault(r["saved_strategy"]["id"], []).append(r)
+    out = []
+    for s in STORE.list():
+        runs = by_strategy.get(s["id"], [])
+        out.append(dict(s, run_count=len(runs), last_run=runs[0] if runs else None))
+    return jsonify(strategies=out, fields=FIELDS, timeframes=list(TIMEFRAMES))
+
+
+@app.post("/api/strategies")
+def api_strategy_create():
+    return jsonify(ok=True, strategy=STORE.create(request.get_json(silent=True)))
+
+
+@app.put("/api/strategies/<sid>")
+def api_strategy_update(sid):
+    s = STORE.update(sid, request.get_json(silent=True))
+    return jsonify(ok=True, strategy=s) if s else (jsonify(ok=False, error="This strategy no longer exists"), 404)
+
+
+@app.delete("/api/strategies/<sid>")
+def api_strategy_delete(sid):
+    if STORE.delete(sid):
+        return jsonify(ok=True)
+    return jsonify(ok=False, error="This strategy no longer exists"), 404
 
 
 # ---------------------------------------------------------------- overview

@@ -47,6 +47,7 @@
     <nav>
       <a href="#dashboard" data-view="dashboard" class="active"><span>▦</span> Dashboard</a>
       <a href="#live" data-view="live"><span>●</span> Live Algo</a>
+      <a href="#strategies" data-view="strategies"><span>◇</span> Strategies</a>
       <a href="#backtest" data-view="backtest"><span>↺</span> Backtest</a>
     </nav>
     <div class="side-foot">
@@ -104,15 +105,36 @@
 
       <div class="kpis wide" id="liveKpis"></div>
 
-      <div class="split">
+      <div class="split live-fill">
         <div class="panel"><div class="panel-h"><h3>Open positions</h3></div><div class="table-wrap"><table id="posTable"></table></div></div>
         <div class="panel"><div class="panel-h"><h3>EA log</h3></div><pre class="console" id="console"></pre></div>
       </div>
 
-      <div class="panel">
+      <div class="panel live-fill">
         <div class="panel-h"><h3>Closed trades</h3><span class="sub" id="liveStatsLine"></span></div>
         <div class="table-wrap tall"><table id="liveTrades"></table></div>
       </div>
+    </div>
+
+    <!-- ---------------- STRATEGIES ---------------- -->
+    <div class="view hidden" id="view-strategies">
+      <header class="vh"><div><h1>Strategies</h1><p>Save different settings of the EA and test each one</p></div>
+        <button class="btn go" id="stNew">+ New strategy</button></header>
+
+      <form class="panel hidden" id="stForm" autocomplete="off">
+        <div class="panel-h"><h2 id="stTitle"></h2></div>
+        <div class="btform">
+          <label>Name<input id="stName" maxlength="60" required></label>
+          <label>Symbol<input id="stSymbol" maxlength="32" required></label>
+          <label class="span2">Notes<input id="stDesc" maxlength="500"></label>
+          <div class="fgroup all"><span>Timeframes</span><div class="chips" id="stTfs"></div></div>
+        </div>
+        <div id="stFields"></div>
+        <div class="st-err neg" id="stErr" role="alert"></div>
+        <div class="st-actions"><button class="btn go" type="submit">Save strategy</button><button class="btn ghost" type="button" id="stCancel">Cancel</button></div>
+      </form>
+
+      <div class="st-grid" id="stList"></div>
     </div>
 
     <!-- ---------------- BACKTEST ---------------- -->
@@ -132,6 +154,7 @@
       <div class="panel newbt" id="newBt">
         <div class="panel-h"><h2><span class="dot bt"></span>New backtest</h2><span class="sub" id="mt5State"></span></div>
         <form id="btForm" class="btform" autocomplete="off">
+          <label class="all">Strategy<select id="fStrategy"></select></label>
           <label>Symbol<input name="symbol" id="fSymbol" maxlength="32" required></label>
           <div class="fgroup"><span>Timeframes</span><div class="chips" id="fTfs"></div></div>
           <label>From<input type="date" name="from" id="fFrom" required></label>
