@@ -210,3 +210,33 @@ tr:hover td{background:rgba(255,255,255,.02)}
 .st-err{min-height:18px;margin:14px 0 8px;font-size:13px}
 @media (max-width:900px){nav{flex-wrap:wrap}}
 @media (max-width:480px){.st-grid{grid-template-columns:1fr}}
+
+/* ---- live page: everything on one screen, long lists scroll inside their own box ---- */
+@media (min-width:901px){
+  .main:has(#view-live:not(.hidden)){padding-bottom:20px}
+  #view-live{height:calc(100vh - 48px);gap:14px}
+  #view-live>*{flex:none}
+  #view-live .vh p{display:none}
+  #view-live .panel{padding:14px 16px}
+  #view-live .panel-h{margin-bottom:8px}
+  #view-live .live-hero{grid-template-columns:auto minmax(0,1fr) auto;gap:22px}
+  #view-live .state-orb{width:96px;height:96px}
+  #view-live .orb-txt{font-size:11px;letter-spacing:.08em}
+  #view-live .live-line{font-size:14px;margin-bottom:8px;overflow-wrap:anywhere}
+  #view-live .controls{display:grid;grid-template-columns:1fr 1fr;min-width:0}
+  #view-live .controls .btn{padding:9px 12px;font-size:12px}
+  #view-live .kpis.wide{grid-template-columns:repeat(6,minmax(0,1fr))}
+  #view-live th,#view-live td{padding:7px 8px}
+  #view-live .kpi{padding:9px 12px}
+  #view-live .kpi .v{font-size:17px;margin-top:3px}
+  #view-live .live-fill{flex:1 1 0;min-height:150px;display:flex;flex-direction:column}
+  #view-live .split.live-fill{display:grid;grid-template-rows:minmax(0,1fr)}
+  #view-live .split.live-fill>.panel{display:flex;flex-direction:column;min-height:0}
+  #view-live .live-fill .table-wrap,#view-live .console{flex:1;min-height:0;height:auto;max-height:none}
+}
+@media (min-width:901px) and (max-width:1100px){
+  #view-live .checks{grid-template-columns:1fr;gap:3px;font-size:12px}
+  #view-live .kpi{padding:9px 10px} #view-live .kpi .v{font-size:13px} #view-live .kpi .l{font-size:10px;letter-spacing:0}
+  #view-live .split.live-fill{grid-template-columns:460px minmax(0,1fr)}
+  #view-live th,#view-live td{padding:7px 6px}
+}
