@@ -25,6 +25,7 @@ update_code() {
     if check_portal; then
         echo "Code updated to ${new:0:7}"
         sudo systemctl restart batman-portal
+        exit 0            # this may still be the old update.sh: the next pass does the rest with the new one
     else
         echo "$new" > "$BASE/bad-commit"
         git -C "$APP" reset -q --hard "$old"
