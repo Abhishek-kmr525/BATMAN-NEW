@@ -257,6 +257,10 @@ async function renderLive(live, tester) {
 let selectedRun = null, runsCache = [], knownRuns = null;
 // a run started from a saved strategy carries its name and version; others only the EA's own name
 const stratName = (x) => x.saved_strategy ? `${x.saved_strategy.name} v${x.saved_strategy.version}` : x.strategy?.name;
+// entry and exit rules in a few words, from a saved strategy's or a run's settings
+const rulesText = (p) => p.entry === 1
+  ? `Bollinger middle ${p.bb_period} · swing ${p.pivot_bars} bars · target ${p.custom_rr ? `${p.rizzy_rr}R` : 'swing size'}${p.early_exit ? `, exit at ${p.early_exit_pct}% of it` : ''}`
+  : `EMA ${p.fast_ema}/${p.slow_ema} · SL ${p.sl_atr_mult}×ATR · RR ${p.rr}`;
 const runTf = (x) => x.timeframe || String(x.strategy?.params?.timeframe || '').replace('PERIOD_', '');
 async function renderBacktest() {
   renderJobs();
@@ -303,7 +307,7 @@ async function renderRun(id) {
         ${rule(!breaches.some((b) => b.rule === 'max_daily_loss'), `Loss in a day under ${pr.max_daily_loss_pct}%`)}
         ${rule(!breaches.some((b) => b.rule === 'max_total_loss'), `Total loss under ${pr.max_drawdown_pct}%`)}
         ${rule(!!pc.profit_target_reached, `Profit target ${pr.profit_target_pct ?? ''}%`)}
-        <span class="tag">${esc(sp.timeframe || '')} · EMA ${esc(sp.fast_ema)}/${esc(sp.slow_ema)} · SL ${esc(sp.sl_atr_mult)}×ATR · RR ${esc(sp.rr)}</span>
+        <span class="tag">${esc(sp.timeframe || '')} · ${esc(rulesText(sp))}</span>
         <span class="sub">${esc(run.run_id || run._id)}</span>
       </div>
       ${breaches.length ? `<div class="bt-meta">Limits broken: ${breaches.map((b) => `${esc({ max_daily_loss: 'daily loss', max_total_loss: 'total loss' }[b.rule] || b.rule)} on ${esc(b.date)} (${b.value}%)`).join(' · ')}</div>` : ''}
@@ -418,7 +422,7 @@ async function renderStrategies() {
       <div class="panel-h"><h2>${esc(s.name)}</h2><span class="tag">v${s.version}</span></div>
       ${s.description ? `<p class="st-desc">${esc(s.description)}</p>` : ''}
       <div class="rules"><span class="tag">${esc(s.symbol)}</span>${s.timeframes.map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</div>
-      <div class="bt-meta">EMA <b>${p.fast_ema}/${p.slow_ema}</b> · stop <b>${p.sl_atr_mult}×ATR</b> · target <b>${p.rr}R</b> · <b>${lot}</b><br>
+      <div class="bt-meta"><b>${esc(rulesText(p))}</b> · <b>${lot}</b><br>
         max <b>${p.max_trades_day}</b> trades a day · <b>${p.start_hour}:00–${p.end_hour}:00</b> · daily stop <b>${p.daily_stop_pct}%</b></div>
       <div class="st-result">${r ? `Last backtest (${esc(runTf(r))}, v${r.saved_strategy.version}): <b class="${cls(m.net_profit)}">${signed(m.net_profit_pct, '%')}</b> · ${m.trades ?? 0} trades · ${r.prop_check?.passed ? '✓ limits kept' : '✕ limits broken'}
         · <a data-act="result" data-run="${esc(r._id)}" href="#backtest">view →</a> <span class="sub">${s.run_count} in total</span>` : '<span class="sub">Not tested yet</span>'}</div>
@@ -441,6 +445,7 @@ function openStrategyForm(id, src) {
   const groups = [...new Set(strat.fields.map((f) => f.group))];
   $('#stFields').innerHTML = groups.map((g) => `<h3 class="st-group">${esc(g)}</h3><div class="btform">` + strat.fields.filter((f) => f.group === g).map((f) => {
     const v = src.params?.[f.key] ?? f.default;
+    if (f.type === 'choice') return `<label data-field="${f.key}">${esc(f.label)}<select id="p_${f.key}">${f.options.map(([n, t]) => `<option value="${n}" ${n === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
     return f.type === 'bool'
       ? `<label class="check one" data-field="${f.key}"><input type="checkbox" id="p_${f.key}" ${v ? 'checked' : ''}> ${esc(f.label)}</label>`
       : `<label data-field="${f.key}">${esc(f.label)}<input type="number" id="p_${f.key}" value="${v}" min="${f.min}" max="${f.max}" step="${f.type === 'int' ? 1 : 0.01}" required></label>`;
@@ -452,9 +457,14 @@ function openStrategyForm(id, src) {
 
 // Hide settings that do not apply (e.g. risk % while a fixed lot is used). A hidden
 // field is disabled so the browser does not block saving on it; its value is still sent.
+function fieldValue(f) {
+  const el = $('#p_' + f.key);
+  return f.type === 'bool' ? el.checked : el.value === '' ? f.default : Number(el.value);
+}
 function syncStrategyFields() {
+  const now = Object.fromEntries(strat.fields.map((f) => [f.key, fieldValue(f)]));
   strat.fields.filter((f) => f.show_if).forEach((f) => {
-    const on = $('#p_' + f.show_if[0]).checked === f.show_if[1];
+    const on = Object.entries(f.show_if).every(([k, v]) => now[k] === v);
     document.querySelector(`[data-field="${f.key}"]`).classList.toggle('hidden', !on);
     $('#p_' + f.key).disabled = !on;
   });
@@ -467,10 +477,7 @@ $('#stNew').addEventListener('click', async () => { if (strat.fields.length || a
 $('#stCancel').addEventListener('click', closeStrategyForm);
 $('#stForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const params = Object.fromEntries(strat.fields.map((f) => {
-    const el = $('#p_' + f.key);
-    return [f.key, f.type === 'bool' ? el.checked : el.value === '' ? f.default : Number(el.value)];
-  }));
+  const params = Object.fromEntries(strat.fields.map((f) => [f.key, fieldValue(f)]));
   const body = { name: $('#stName').value, symbol: $('#stSymbol').value, description: $('#stDesc').value,
     timeframes: $$('#stTfs input:checked').map((i) => i.value), params };
   const id = strat.editing;

@@ -6,6 +6,10 @@
 //| prop-rule guards, data for the portal). It is NOT a tuned        |
 //| strategy.                                                        |
 //|                                                                  |
+//| Entry rules, picked with InpStrategy:                            |
+//|   EMA crossover - the default                                    |
+//|   Little Rizzy  - strategies/little-rizzy/SPEC.md                |
+//|                                                                  |
 //| Data written for the portal (MT5 "Common\Files\batman" folder):  |
 //|   live/status.json   - live state, refreshed every 2 seconds     |
 //|   live/equity.csv    - equity sample every minute                |
@@ -18,18 +22,36 @@
 //+------------------------------------------------------------------+
 #property copyright "BATMAN-NEW"
 #property version   "1.00"
-#property description "EMA crossover v1 with prop-firm guards. Writes data for the BATMAN portal."
+#property description "EMA crossover or Little Rizzy entries with prop-firm guards. Writes data for the BATMAN portal."
 
 #include <Trade/Trade.mqh>
 
+//--- Entry rules. The portal sends the number, so never renumber these.
+enum ENUM_STRATEGY
+  {
+   STRAT_EMA   = 0,   // EMA crossover
+   STRAT_RIZZY = 1    // Little Rizzy
+  };
+
 //--- Strategy
 input group "Strategy"
+input ENUM_STRATEGY   InpStrategy    = STRAT_EMA;  // Entry rule
 input ENUM_TIMEFRAMES InpTF          = PERIOD_CURRENT; // Signal timeframe (Current = chart / tester timeframe)
 input int             InpFastEMA     = 20;         // Fast EMA period
 input int             InpSlowEMA     = 50;         // Slow EMA period
 input int             InpATRPeriod   = 14;         // ATR period
 input double          InpSLATRMult   = 1.5;        // Stop-loss = ATR x this
 input double          InpRR          = 2.0;        // Take-profit = stop distance x this
+
+//--- Little Rizzy (only used when it is the entry rule)
+input group "Little Rizzy"
+input int             InpBBPeriod     = 20;        // Bollinger middle line period
+input int             InpPivotBars    = 5;         // Bars on each side of a swing high/low
+input bool            InpRiskInSwing  = true;      // Skip a trade whose stop is wider than the swing
+input bool            InpEarlyExit    = true;      // Take profit early, before the full target
+input double          InpEarlyExitPct = 50;        // Early exit at this % of the way to the full target
+input bool            InpCustomRR     = false;     // true = full target from the ratio below, false = swing size
+input double          InpRizzyRR      = 2.0;       // Full target = stop distance x this (when the ratio is used)
 
 //--- Position size
 input group "Position size"
@@ -66,7 +88,7 @@ input string          InpRunTag      = "";         // Backtest tag (set by the p
 
 //--- Globals
 CTrade   trade;
-int      hFast = INVALID_HANDLE, hSlow = INVALID_HANDLE, hATR = INVALID_HANDLE;
+int      hFast = INVALID_HANDLE, hSlow = INVALID_HANDLE, hATR = INVALID_HANDLE, hBasis = INVALID_HANDLE;
 bool     isTester   = false;
 ENUM_TIMEFRAMES sigTF = PERIOD_M15; // resolved signal timeframe
 double   initBal    = 0;      // initial balance used for % limits
@@ -261,7 +283,8 @@ int OnInit()
    hFast = iMA(_Symbol, sigTF, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
    hSlow = iMA(_Symbol, sigTF, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
    hATR  = iATR(_Symbol, sigTF, InpATRPeriod);
-   if(hFast == INVALID_HANDLE || hSlow == INVALID_HANDLE || hATR == INVALID_HANDLE)
+   hBasis = iMA(_Symbol, sigTF, InpBBPeriod, 0, MODE_SMA, PRICE_CLOSE);
+   if(hFast == INVALID_HANDLE || hSlow == INVALID_HANDLE || hATR == INVALID_HANDLE || hBasis == INVALID_HANDLE)
      { Print("[BATMAN] indicator handle failed"); return INIT_FAILED; }
 
    string login = (string)AccountInfoInteger(ACCOUNT_LOGIN);
@@ -290,7 +313,7 @@ int OnInit()
 
    StartDay();
    Log("Started on " + _Symbol + " " + EnumToString(sigTF) + (isTester ? " [TESTER]" : " [LIVE]") +
-       ", initial balance " + DoubleToString(initBal, 2) + (paused ? ", PAUSED" : ""));
+       ", " + (InpStrategy == STRAT_RIZZY ? "Little Rizzy" : "EMA crossover") + ", initial balance " + DoubleToString(initBal, 2) + (paused ? ", PAUSED" : ""));
    if(!isTester) WriteStatus(false);
    return INIT_SUCCEEDED;
   }
@@ -304,7 +327,7 @@ void OnDeinit(const int reason)
       Log("Stopped (reason " + (string)reason + ")");
       WriteStatus(true);
      }
-   IndicatorRelease(hFast); IndicatorRelease(hSlow); IndicatorRelease(hATR);
+   IndicatorRelease(hFast); IndicatorRelease(hSlow); IndicatorRelease(hATR); IndicatorRelease(hBasis);
   }
 
 //+------------------------------------------------------------------+
@@ -368,6 +391,86 @@ string EntryBlock()
   }
 
 //+------------------------------------------------------------------+
+//| Entry rules: +1 buy, -1 sell, 0 nothing. They look at closed     |
+//| bars only and set the stop and target prices.                    |
+//+------------------------------------------------------------------+
+int EmaSignal(double &sl, double &tp, string &why)
+  {
+   double f[], s[], a[];
+   ArraySetAsSeries(f, true); ArraySetAsSeries(s, true); ArraySetAsSeries(a, true);
+   if(CopyBuffer(hFast, 0, 1, 2, f) < 2 || CopyBuffer(hSlow, 0, 1, 2, s) < 2 || CopyBuffer(hATR, 0, 1, 1, a) < 1) return 0;
+
+   int dir = 0;
+   if(f[1] <= s[1] && f[0] > s[0]) dir = 1;
+   if(f[1] >= s[1] && f[0] < s[0]) dir = -1;
+   if(dir == 0) return 0;
+
+   double dist = a[0] * InpSLATRMult;
+   double stopsLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
+   if(dist < stopsLevel * 1.2) dist = stopsLevel * 1.2;
+   double p = SymbolInfoDouble(_Symbol, dir > 0 ? SYMBOL_ASK : SYMBOL_BID);
+   sl = p - dir * dist;
+   tp = p + dir * dist * InpRR;
+   why = "EMA" + (string)InpFastEMA + "/" + (string)InpSlowEMA + " cross " + (dir > 0 ? "up" : "down");
+   return dir;
+  }
+
+//--- Newest confirmed swing: a bar whose high (sign +1) or low (sign -1) stands out from `n`
+//    bars on each side. x[0] is the last closed bar, so the first candidate is x[n]. Between
+//    equal prices the newest bar is the swing. Returns 0 when there is none.
+double LastSwing(const double &x[], const int count, const int n, const int sign)
+  {
+   for(int i = n; i + n < count; i++)
+     {
+      bool ok = true;
+      for(int k = 1; k <= n && ok; k++)
+         ok = (x[i] - x[i - k]) * sign > 0 && (x[i] - x[i + k]) * sign >= 0;
+      if(ok) return x[i];
+     }
+   return 0;
+  }
+
+//--- Stop and exit price of a Little Rizzy trade. False when the trade must be skipped.
+bool RizzyLevels(const int dir, const double close, const double swingHigh, const double swingLow, double &sl, double &tp)
+  {
+   double swing = MathAbs(swingHigh - swingLow);
+   sl = dir > 0 ? swingLow : swingHigh;
+   double risk = (close - sl) * dir;
+   if(risk <= 0) return false;                         // price is already beyond the stop
+   if(InpRiskInSwing && risk > swing) return false;
+   double target = InpCustomRR ? risk * InpRizzyRR : swing;
+   if(InpEarlyExit) target *= InpEarlyExitPct / 100.0;
+   tp = close + dir * target;
+   return true;
+  }
+
+int RizzySignal(double &sl, double &tp, string &why)
+  {
+   double b[];
+   MqlRates r[];
+   ArraySetAsSeries(b, true); ArraySetAsSeries(r, true);
+   if(CopyBuffer(hBasis, 0, 1, 2, b) < 2 || CopyRates(_Symbol, sigTF, 1, 2, r) < 2) return 0;
+
+   // The close crosses the middle line and the bar points the same way
+   int dir = 0;
+   if(r[1].close <= b[1] && r[0].close > b[0] && r[0].close > r[0].open) dir = 1;
+   if(r[1].close >= b[1] && r[0].close < b[0] && r[0].close < r[0].open) dir = -1;
+   if(dir == 0) return 0;
+
+   double h[], l[];
+   ArraySetAsSeries(h, true); ArraySetAsSeries(l, true);
+   int lookback = 1000;                                // bars searched; a swing is normally within the last 50
+   int highs = CopyHigh(_Symbol, sigTF, 1, lookback, h), lows = CopyLow(_Symbol, sigTF, 1, lookback, l);
+   double swingHigh = LastSwing(h, highs, InpPivotBars, 1);
+   double swingLow  = LastSwing(l, lows, InpPivotBars, -1);
+   if(swingHigh <= 0 || swingLow <= 0) return 0;       // not enough history yet
+   if(!RizzyLevels(dir, r[0].close, swingHigh, swingLow, sl, tp))
+     { Log("Little Rizzy " + (dir > 0 ? "BUY" : "SELL") + " skipped: stop does not fit the swing"); return 0; }
+   why = "Little Rizzy " + string(dir > 0 ? "up" : "down");
+   return dir;
+  }
+
+//+------------------------------------------------------------------+
 //| Main loop                                                        |
 //+------------------------------------------------------------------+
 void OnTick()
@@ -387,22 +490,23 @@ void OnTick()
                     DoubleToString(eq, 2) + "," + DoubleToString(btPeakEq > 0 ? (btPeakEq - eq) / btPeakEq * 100.0 : 0, 2);
      }
 
-   double f[], s[], a[];
-   ArraySetAsSeries(f, true); ArraySetAsSeries(s, true); ArraySetAsSeries(a, true);
-   if(CopyBuffer(hFast, 0, 1, 2, f) < 2 || CopyBuffer(hSlow, 0, 1, 2, s) < 2 || CopyBuffer(hATR, 0, 1, 1, a) < 1) return;
+   double sl = 0, tp = 0;
+   string why = "";
+   int dir = InpStrategy == STRAT_RIZZY ? RizzySignal(sl, tp, why) : EmaSignal(sl, tp, why);
+   if(dir == 0) return;
 
-   bool crossUp   = f[1] <= s[1] && f[0] > s[0];
-   bool crossDown = f[1] >= s[1] && f[0] < s[0];
-   if(!crossUp && !crossDown) return;
-
-   lastSignal = (crossUp ? "BUY" : "SELL") + string(" @ ") + TimeToString(bar, TIME_DATE | TIME_MINUTES);
+   string side = dir > 0 ? "BUY" : "SELL";
+   lastSignal = side + " @ " + TimeToString(bar, TIME_DATE | TIME_MINUTES);
    string block = EntryBlock();
-   if(block != "") { Log("Signal " + (crossUp ? "BUY" : "SELL") + " skipped: " + block); blockReason = block; return; }
+   if(block != "") { Log("Signal " + side + " skipped: " + block); blockReason = block; return; }
    if(CountMyPositions() > 0) { Log("Signal skipped: position already open"); return; }
 
-   double dist = a[0] * InpSLATRMult;
+   // Little Rizzy levels come from the chart, so the price can already be at or past one of them
+   double price = SymbolInfoDouble(_Symbol, dir > 0 ? SYMBOL_ASK : SYMBOL_BID);
+   double dist  = (price - sl) * dir;
    double stopsLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
-   if(dist < stopsLevel * 1.2) dist = stopsLevel * 1.2;
+   if(dist <= stopsLevel || (tp - price) * dir <= stopsLevel)
+     { Log("Trade skipped: price too close to its stop or target"); return; }
 
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    double perLot = LossPerLot(dist);
@@ -421,22 +525,13 @@ void OnTick()
    if(riskMoney > roomToday)
      { Log("Trade skipped: not enough daily loss room left"); return; }
 
-   bool ok;
-   string why = "EMA" + (string)InpFastEMA + "/" + (string)InpSlowEMA + " cross " + (crossUp ? "up" : "down");
-   if(crossUp)
-     {
-      double p = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-      ok = trade.Buy(lots, _Symbol, p, NormalizeDouble(p - dist, _Digits), NormalizeDouble(p + dist * InpRR, _Digits), why);
-     }
-   else
-     {
-      double p = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-      ok = trade.Sell(lots, _Symbol, p, NormalizeDouble(p + dist, _Digits), NormalizeDouble(p - dist * InpRR, _Digits), why);
-     }
+   sl = NormalizeDouble(sl, _Digits);
+   tp = NormalizeDouble(tp, _Digits);
+   bool ok = dir > 0 ? trade.Buy(lots, _Symbol, price, sl, tp, why) : trade.Sell(lots, _Symbol, price, sl, tp, why);
    if(ok && (trade.ResultRetcode() == TRADE_RETCODE_DONE || trade.ResultRetcode() == TRADE_RETCODE_PLACED))
      {
       blockReason = "";
-      Log((crossUp ? "BUY " : "SELL ") + DoubleToString(lots, 2) + " lot, risk " + DoubleToString(riskMoney, 2));
+      Log(side + " " + DoubleToString(lots, 2) + " lot, risk " + DoubleToString(riskMoney, 2));
      }
    else Log("Order failed, retcode " + (string)trade.ResultRetcode() + " " + trade.ResultRetcodeDescription());
   }
@@ -652,7 +747,9 @@ void WriteBacktest()
    datetime endT = TimeCurrent();
    string from = TimeToString(btFirstTime, TIME_DATE); StringReplace(from, ".", "-");
    string to   = TimeToString(endT, TIME_DATE);        StringReplace(to, ".", "-");
-   string runId = from + "_to_" + to + "_" + TfName(sigTF) + "_ema" + (string)InpFastEMA + "-" + (string)InpSlowEMA + "_" + _Symbol + "_" + (string)(GetTickCount() % 100000);
+   bool rizzy = InpStrategy == STRAT_RIZZY;
+   string setup = rizzy ? "rizzy" + (string)InpBBPeriod + "-" + (string)InpPivotBars : "ema" + (string)InpFastEMA + "-" + (string)InpSlowEMA;
+   string runId = from + "_to_" + to + "_" + TfName(sigTF) + "_" + setup + "_" + _Symbol + "_" + (string)(GetTickCount() % 100000);
    string dir = InpFolder + "\\results\\" + runId;
    FolderCreate(InpFolder, FILE_COMMON);
    FolderCreate(InpFolder + "\\results", FILE_COMMON);
@@ -688,10 +785,18 @@ void WriteBacktest()
    js += "\"timeframe\":\"" + TfName(sigTF) + "\",";
    js += "\"tag\":\"" + JsonEsc(InpRunTag) + "\",";
    js += "\"server\":\"" + JsonEsc(AccountInfoString(ACCOUNT_SERVER)) + "\",";
-   js += "\"strategy\":{\"name\":\"ema-cross\",\"version\":\"1.0\",\"params\":{\"timeframe\":\"" + EnumToString(sigTF) +
-         "\",\"fast_ema\":" + (string)InpFastEMA + ",\"slow_ema\":" + (string)InpSlowEMA +
+   // Parameter names are the portal's setting keys (portal/strategies.py)
+   string params = rizzy ?
+         "\"bb_period\":" + (string)InpBBPeriod + ",\"pivot_bars\":" + (string)InpPivotBars +
+         ",\"risk_in_swing\":" + (InpRiskInSwing ? "true" : "false") +
+         ",\"early_exit\":" + (InpEarlyExit ? "true" : "false") + ",\"early_exit_pct\":" + DoubleToString(InpEarlyExitPct, 2) +
+         ",\"custom_rr\":" + (InpCustomRR ? "true" : "false") + ",\"rizzy_rr\":" + DoubleToString(InpRizzyRR, 2) :
+         "\"fast_ema\":" + (string)InpFastEMA + ",\"slow_ema\":" + (string)InpSlowEMA +
          ",\"atr_period\":" + (string)InpATRPeriod + ",\"sl_atr_mult\":" + DoubleToString(InpSLATRMult, 2) +
-         ",\"rr\":" + DoubleToString(InpRR, 2) + ",\"session\":\"" + (string)InpStartHour + "-" + (string)InpEndHour + "\"}},";
+         ",\"rr\":" + DoubleToString(InpRR, 2);
+   js += "\"strategy\":{\"name\":\"" + (rizzy ? "little-rizzy" : "ema-cross") + "\",\"version\":\"1.0\",\"params\":{\"timeframe\":\"" + EnumToString(sigTF) +
+         "\",\"entry\":" + (string)(int)InpStrategy + "," + params +
+         ",\"session\":\"" + (string)InpStartHour + "-" + (string)InpEndHour + "\"}},";
    js += "\"symbols\":[\"" + _Symbol + "\"],";
    js += "\"period\":{\"from\":\"" + from + "\",\"to\":\"" + to + "\"},";
    js += "\"initial_balance\":" + DoubleToString(initBal, 2) + ",";

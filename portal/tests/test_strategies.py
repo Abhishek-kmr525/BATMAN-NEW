@@ -23,7 +23,7 @@ sys.path.insert(0, str(PORTAL))
 
 with mock.patch("threading.Thread.start"):          # no tester worker during tests
     import server
-from strategies import DEFAULT_PARAMS, FIELDS, StrategyError, clean_params, tester_inputs
+from strategies import DEFAULT_PARAMS, FIELDS, RIZZY, StrategyError, clean_params, tester_inputs
 
 
 def strategy(**kw):
@@ -34,17 +34,20 @@ def strategy(**kw):
 class Params(unittest.TestCase):
     def test_every_field_is_an_ea_input_with_the_same_default(self):
         ea = (PORTAL.parent / "mt5/Experts/BatmanGold.mq5").read_text(encoding="utf-8")
+        enum = {name: int(n) for name, n in re.findall(r"^\s+(STRAT_\w+)\s*=\s*(\d+)", ea, re.M)}
+        self.assertEqual(sorted(enum.values()), sorted(n for n, _ in FIELDS[0]["options"]))
         for f in FIELDS:
             m = re.search(rf"^input\s+(\w+)\s+{f['input']}\s*=\s*([^;]+);", ea, re.M)
             self.assertIsNotNone(m, f["input"])
-            self.assertEqual({"double": "float"}.get(m[1], m[1]), f["type"])
-            self.assertEqual(json.loads(m[2].strip()), f["default"])
+            self.assertEqual({"double": "float", "ENUM_STRATEGY": "choice"}.get(m[1], m[1]), f["type"])
+            default = m[2].strip()
+            self.assertEqual(enum[default] if default in enum else json.loads(default), f["default"])
 
     def test_defaults_are_valid(self):
         self.assertEqual(clean_params({}), DEFAULT_PARAMS)
 
     def test_bad_values_are_rejected(self):
-        for bad in (dict(fast_ema=50), dict(fast_ema=1), dict(fast_ema=10.5), dict(fast_ema="10"), dict(fast_ema=True),
+        for bad in (dict(fast_ema=50), dict(entry=2), dict(entry=True), dict(entry=RIZZY, early_exit_pct=0), dict(fast_ema=1), dict(fast_ema=10.5), dict(fast_ema="10"), dict(fast_ema=True),
                     dict(rr=float("nan")), dict(rr=float("inf")), dict(use_fixed_lot=1), dict(start_hour=20),
                     dict(daily_stop_pct=5, max_stop_pct=4), dict(fixed_lot=2),
                     dict(use_fixed_lot=False, risk_pct=2), dict(daily_stop_pct=5.5)):
@@ -54,13 +57,14 @@ class Params(unittest.TestCase):
     def test_tester_inputs(self):
         lines = tester_inputs(dict(DEFAULT_PARAMS, use_fixed_lot=False, sl_atr_mult=1.25))
         self.assertEqual(len(lines), len(FIELDS))
-        for want in ("InpUseFixedLot=false", "InpSLATRMult=1.25", "InpFixedLot=0.1", "InpSlowEMA=50"):
+        for want in ("InpUseFixedLot=false", "InpSLATRMult=1.25", "InpFixedLot=0.1", "InpSlowEMA=50", "InpStrategy=0"):
             self.assertIn(want, lines)
+        self.assertIn("InpStrategy=1", tester_inputs(dict(DEFAULT_PARAMS, entry=RIZZY)))
 
 
 class Api(unittest.TestCase):
     def setUp(self):
-        for f in (server.STORE.file, server.STORE.runs_file):
+        for f in (server.STORE.file, server.STORE.runs_file, server.STORE.presets_file):
             f.unlink(missing_ok=True)
         server.JOBS.clear()
         self.c = server.app.test_client()
@@ -90,9 +94,24 @@ class Api(unittest.TestCase):
         with mock.patch.dict(server.REOPEN, state="waiting"):
             self.assertEqual(c.get("/healthz").json, dict(ok=True, busy=True))
 
-    def test_starts_with_the_ea_defaults(self):
+    def test_starts_with_the_built_in_strategies(self):
         items = self.c.get("/api/strategies").json["strategies"]
-        self.assertEqual([(s["name"], s["params"]) for s in items], [("EMA crossover", DEFAULT_PARAMS)])
+        self.assertEqual([(s["name"], s["params"]) for s in items], [
+            ("EMA crossover", DEFAULT_PARAMS), ("Little Rizzy", dict(DEFAULT_PARAMS, entry=RIZZY, use_fixed_lot=False))])
+
+    def test_a_list_from_before_little_rizzy_gets_it_once(self):
+        old = self.create().json["strategy"]
+        del old["params"]["entry"], old["params"]["bb_period"]          # saved before these settings existed
+        server.STORE.file.write_text(json.dumps([old]))
+        server.STORE.presets_file.unlink()
+        items = self.c.get("/api/strategies").json["strategies"]
+        self.assertEqual([s["name"] for s in items], ["Fast gold", "Little Rizzy"])
+        self.assertEqual(self.run_backtest(old["id"]).status_code, 200)
+        self.assertIn("InpStrategy=0\r\n", server._ini_text(server.JOBS[0]))
+        renamed = self.c.put("/api/strategies/" + old["id"], json=strategy(name="Renamed")).json["strategy"]
+        self.assertEqual(renamed["version"], 1)                         # new defaults are not a change of settings
+        self.c.delete("/api/strategies/" + items[1]["id"])
+        self.assertEqual([s["name"] for s in self.c.get("/api/strategies").json["strategies"]], ["Renamed"])
 
     def test_create_edit_delete(self):
         s = self.create().json["strategy"]
