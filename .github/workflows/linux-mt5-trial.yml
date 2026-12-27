@@ -23,14 +23,15 @@ jobs:
           wget -q https://download.terminal.free/cdn/web/metaquotes.software.corp/mt5/mt5linux.sh
           echo ---- script; cat mt5linux.sh; echo ---- end
           chmod +x mt5linux.sh
-          (yes | timeout 900 ./mt5linux.sh) > /tmp/install.log 2>&1 &
+          sed -i -E '/^[^#]*wine /s/(mt5setup\.exe)/\1 \/auto/' mt5linux.sh; grep -n auto mt5linux.sh
+          (yes | timeout 420 ./mt5linux.sh) > /tmp/install.log 2>&1 &
           D="$WINEPREFIX/drive_c/Program Files/MetaTrader 5"
-          for i in $(seq 1 90); do
+          for i in $(seq 1 40); do
             [ -f "$D/MetaEditor64.exe" ] && break
             [ $((i % 6)) = 0 ] && import -window root /tmp/install-$i.png || true
             sleep 10
           done
-          tail -c 3000 /tmp/install.log; wine --version; ls "$D"
+          tail -c 3000 /tmp/install.log; ps aux | grep -iE 'wine|exe' | cut -c1-150 | head -20; wine --version; ls "$D"
       - name: Start MT5 and measure memory
         if: always()
         run: |
