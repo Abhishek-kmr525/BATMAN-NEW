@@ -14,6 +14,7 @@
 //|                        CLOSEALL), read and deleted by the EA     |
 //|   results/<run_id>/  - one folder per Strategy Tester run, in    |
 //|                        the format of docs/DATA_FORMATS.md        |
+//|   progress/<tag>.json - how far a portal backtest is (tester)    |
 //+------------------------------------------------------------------+
 #property copyright "BATMAN-NEW"
 #property version   "1.00"
@@ -84,6 +85,7 @@ string   logLines[];
 //--- Forward declarations
 void WriteStatus(const bool stopping);
 void WriteBacktest();
+void WriteProgress();
 void ReadCommand();
 
 //--- Backtest collection (written at the end of the tester run)
@@ -96,6 +98,7 @@ string   btBreaches = "";
 int      btTradeId  = 0;
 int      btDays     = 0;
 datetime btFirstTime = 0;
+ulong    btProgressAt = 0;   // real time of the last progress write, microseconds
 bool     btTargetHit = false;
 
 //+------------------------------------------------------------------+
@@ -241,7 +244,7 @@ void StartDay()
         }
      }
    dayStartBal = AccountInfoDouble(ACCOUNT_BALANCE) - closedToday;
-   if(isTester) btDays++;
+   if(isTester) { btDays++; WriteProgress(); }
    Log("New day " + (string)dayKey + ": start balance " + DoubleToString(dayStartBal, 2) + ", trades so far " + (string)tradesToday);
   }
 
@@ -624,6 +627,24 @@ string TfName(ENUM_TIMEFRAMES tf)
    string n = EnumToString(tf);
    StringReplace(n, "PERIOD_", "");
    return n;
+  }
+
+//--- Tells the portal how far its backtest is. Called once per simulated day and
+//    limited to one write per real second, so it does not slow the test down.
+void WriteProgress()
+  {
+   if(InpRunTag == "" || MQLInfoInteger(MQL_OPTIMIZATION)) return;
+   ulong now = GetMicrosecondCount();
+   if(btProgressAt == 0)
+     {
+      FolderCreate(InpFolder, FILE_COMMON);
+      FolderCreate(InpFolder + "\\progress", FILE_COMMON);
+     }
+   else if(now - btProgressAt < 1000000) return;
+   btProgressAt = MathMax(now, 1);
+   WriteText(InpFolder + "\\progress\\" + InpRunTag + ".json",
+             "{\"time\":\"" + Iso(TimeCurrent()) + "\",\"trades\":" + (string)btTradeId +
+             ",\"balance\":" + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) + "}");
   }
 
 void WriteBacktest()

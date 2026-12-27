@@ -348,20 +348,40 @@ async function initBtForm() {
 }
 const fmtSec = (s) => s == null ? '' : s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's';
 const MODEL_TXT = { real_ticks: 'real ticks', every_tick: 'every tick', ohlc_m1: '1-min OHLC', open_prices: 'open prices' };
+const STEP_ICON = { waiting: '○', running: '●', done: '✓', failed: '✕' };
+const REOPEN_TXT = { waiting: '○ MT5 opens again when the queue is empty', running: '● Opening MT5 again…',
+  done: '✓ MT5 is open again', failed: '✕ MT5 did not open again. Open it yourself.' };
+let mt5Open = false;
+
+// The step row of a running or failed job, and for the test itself how far it is
+function jobProgress(j) {
+  if (!['running', 'failed'].includes(j.status) || !j.steps.some((s) => s.state !== 'waiting')) return '';
+  const p = j.progress, testing = p && j.step === 'test' && j.status === 'running';
+  return `<div class="steps">${j.steps.map((s) => `<span class="step ${s.state}">${STEP_ICON[s.state]} ${esc(s.label)}</span>`).join('')}</div>` +
+    (testing ? `<div class="bar"><b style="width:${p.percent}%"></b></div>
+      <div class="jinfo"><b>${Math.floor(p.percent)}%</b> · at ${esc(p.sim_date)} · ${p.trades} trades closed · balance ${money(p.balance, '$')}${j.left != null ? ` · about ${fmtSec(j.left)} left` : ''}</div>`
+      : j.status === 'running' ? '<div class="bar"><i></i></div>' : '');
+}
+
 async function renderJobs() {
   await initBtForm();
   await fillStrategySelect();
   const r = (await api('/api/tester/jobs')).body; if (!r) return;
+  mt5Open = r.mt5_running;
   $('#mt5State').innerHTML = !testerCfg?.mt5_found ? '<span class="neg">MT5 not found</span>' : r.mt5_running ? 'MT5 is open' : 'MT5 closed · ready';
-  $('#jobList').innerHTML = r.jobs.slice(0, 12).map((j) => {
+  const queue = r.jobs.filter((j) => j.status === 'queued').map((j) => j.id);
+  const reopen = r.reopen ? `<div class="reopen ${r.reopen}">${REOPEN_TXT[r.reopen]}</div>` : '';
+  const active = r.jobs.filter((j) => ['running', 'queued'].includes(j.status)).length;
+  const rows = r.jobs.map((j) => {
     const tag = { queued: '', running: 'amber', done: 'green', failed: 'red', cancelled: '' }[j.status];
     const right = j.status === 'done' && j.run_id ? `<a data-open="${esc(j.run_id)}">view result →</a>`
       : j.status === 'queued' ? `<a data-cancel="${esc(j.id)}">cancel</a>` : '';
     return `<div class="job"><span class="tf">${esc(j.timeframe)}</span>
       <span>${j.strategy ? esc(`${j.strategy.name} v${j.strategy.version}`) + ' · ' : ''}${esc(j.symbol)} · ${esc(j.from)} → ${esc(j.to)} · ${esc(MODEL_TXT[j.model] || j.model)} · $${Number(j.deposit).toLocaleString('en-US')}${j.note ? ' · <span class="sub">' + esc(j.note) + '</span>' : ''}</span>
-      <span class="sub">${fmtSec(j.elapsed)}</span><span><span class="tag ${tag}">${esc(j.status)}</span> ${right}</span>
-      ${j.status === 'running' ? '<div class="bar"><i></i></div>' : ''}${j.error ? `<div class="err">${esc(j.error)}</div>` : ''}</div>`;
-  }).join('');
+      <span class="sub">${fmtSec(j.elapsed)}</span><span><span class="tag ${tag}">${j.status === 'queued' ? `in queue #${queue.indexOf(j.id) + 1}` : esc(j.status)}</span> ${right}</span>
+      ${jobProgress(j)}${j.error ? `<div class="err">${esc(j.error)}</div>` : ''}</div>`;
+  });
+  $('#jobList').innerHTML = [...rows.slice(0, active), ...(rows.length ? [reopen] : []), ...rows.slice(active)].join('');
 }
 $('#jobList').addEventListener('click', async (e) => {
   const o = e.target.closest('[data-open]'), c = e.target.closest('[data-cancel]');
@@ -372,6 +392,13 @@ $('#btForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const tfs = $$('#fTfs input:checked').map((i) => i.value);
   if (!tfs.length) return toast('Pick at least one timeframe');
+  // MT5 runs one copy at a time, so an open MT5 has to be closed for the test: ask instead of failing
+  if (mt5Open && !$('#fClose').checked) {
+    const live = (await api('/api/live')).body, open = live?.online ? live.status.positions.length : 0;
+    if (!confirm('MT5 is open. It will be closed for the backtest and opened again after it.\n\nThe live EA is interrupted during that time.' +
+      (open ? `\n\n${open} position${open > 1 ? 's are' : ' is'} open now. The EA will not look after ${open > 1 ? 'them' : 'it'} in that time; only the stop-loss and take-profit at the broker stay.` : '') + '\n\nStart?')) return;
+    $('#fClose').checked = true;
+  }
   const body = { strategy_id: $('#fStrategy').value, symbol: $('#fSymbol').value.trim(), timeframes: tfs, from: $('#fFrom').value, to: $('#fTo').value,
     model: $('#fModel').value, deposit: Number($('#fDeposit').value), leverage: $('#fLev').value, close_mt5: $('#fClose').checked };
   $('#runBtn').disabled = true;
