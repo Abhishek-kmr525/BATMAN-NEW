@@ -348,6 +348,7 @@ SYMBOL_RE = re.compile(r"^[A-Za-z0-9._#+\-]{1,32}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 JOB_TIMEOUT = 4 * 3600
 MAX_QUEUE = 20
+EXIT_GRACE_SEC = 30          # MT5 closes itself after a test; past this, once the result is there, close it
 SLOW_LOAD_SEC = 120           # no progress from the EA after this long: say what it may be
 
 # The steps of one run, in order. "close" is only there when MT5 had to be closed first.
@@ -504,26 +505,45 @@ def _read_progress(job):
     _set(job, progress=new)
 
 
+def _result_written(job):
+    """True once the EA has written this run's run.json, which it does last."""
+    return any(p.stat().st_mtime >= job["started_at"] - 5 and (read_json(p / "run.json") or {}).get("tag") == job["id"]
+               for p in run_dirs())
+
+
+def _close_test_mt5():
+    if mt5_running() and not mt5_quit(timeout=20):
+        mt5_force_quit()
+
+
 class Stopped(Exception):
     """The user closed the running job on the page."""
 
 
 def _wait_while(alive, job, deadline):
-    """Follow the run while MT5 is up. False = the time limit was reached."""
+    """Follow the run while MT5 is up. False = the time limit was reached.
+
+    An open menu or dialog can keep MT5 from closing itself after the test. The result is
+    complete by then, so MT5 is closed here instead of holding up the queue."""
     while alive():
         if job["stop"]:
             raise Stopped
         if time.time() > deadline:
             return False
-        _read_progress(job)
+        if job["step"] == "save":
+            if time.time() - job["step_at"] > EXIT_GRACE_SEC:
+                _close_test_mt5()
+        elif _result_written(job):
+            _step(job, "save")
+        else:
+            _read_progress(job)
         time.sleep(1)
     return True
 
 
 def _stop_job(job):
     """Close the MT5 of a stopped test and drop the half result the EA may have written."""
-    if mt5_running() and not mt5_quit(timeout=20):
-        mt5_force_quit()
+    _close_test_mt5()
     time.sleep(2)
     for p in run_dirs():
         if (read_json(p / "run.json") or {}).get("tag") == job["id"]:
@@ -577,7 +597,8 @@ def _run_job(job):
             except OSError:
                 pass
 
-    _step(job, "save")
+    if job["step"] != "save":
+        _step(job, "save")
     time.sleep(2)
     _dir_cache["t"] = 0
     run_id = _find_result(job)
