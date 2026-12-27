@@ -348,22 +348,24 @@ async function initBtForm() {
 }
 const fmtSec = (s) => s == null ? '' : s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's';
 const MODEL_TXT = { real_ticks: 'real ticks', every_tick: 'every tick', ohlc_m1: '1-min OHLC', open_prices: 'open prices' };
-const STEP_ICON = { waiting: '○', running: '●', done: '✓', failed: '✕' };
-const REOPEN_TXT = { waiting: '○ MT5 opens again when the queue is empty', running: '● Opening MT5 again…',
+const STEP_ICON = { waiting: '', running: '', done: '✓', failed: '✕' };
+const REOPEN_TXT = { waiting: '○ MT5 and the live EA open again when the queue is empty', running: '● Opening MT5 and the live EA again…',
   done: '✓ MT5 is open again', failed: '✕ MT5 did not open again. Open it yourself.' };
 let mt5Open = false;
 
-// The step row of a running or failed job, and for the test itself how far it is
+// The pipeline of a job: every step with its state and time, and for the test itself how far it is
 function jobProgress(j) {
-  if (!['running', 'failed'].includes(j.status) || !j.steps.some((s) => s.state !== 'waiting')) return '';
   const p = j.progress, testing = p && j.step === 'test' && j.status === 'running';
-  return `<div class="steps">${j.steps.map((s) => `<span class="step ${s.state}">${STEP_ICON[s.state]} ${esc(s.label)}</span>`).join('')}</div>` +
+  return `<div class="pipe">${j.steps.map((s) => `<div class="step ${s.state}"><i>${STEP_ICON[s.state]}</i><span>${esc(s.label)}</span><small>${
+    s.seconds != null ? fmtSec(s.seconds) : s.state === 'waiting' ? 'waiting' : ''}</small></div>`).join('')}</div>` +
     (testing ? `<div class="bar"><b style="width:${p.percent}%"></b></div>
       <div class="jinfo"><b>${Math.floor(p.percent)}%</b> · at ${esc(p.sim_date)} · ${p.trades} trades closed · balance ${money(p.balance, '$')}${j.left != null ? ` · about ${fmtSec(j.left)} left` : ''}</div>`
       : j.status === 'running' ? '<div class="bar"><i></i></div>' : '');
 }
 
+let jobsTimer = null;
 async function renderJobs() {
+  clearTimeout(jobsTimer);
   await initBtForm();
   await fillStrategySelect();
   const r = (await api('/api/tester/jobs')).body; if (!r) return;
@@ -372,14 +374,19 @@ async function renderJobs() {
   const queue = r.jobs.filter((j) => j.status === 'queued').map((j) => j.id);
   const reopen = r.reopen ? `<div class="reopen ${r.reopen}">${REOPEN_TXT[r.reopen]}</div>` : '';
   const active = r.jobs.filter((j) => ['running', 'queued'].includes(j.status)).length;
-  const rows = r.jobs.map((j) => {
+  // steps can take only a few seconds, so look more often than the rest of the page while something runs
+  if ((active || r.reopen === 'running') && view === 'backtest' && pollH) jobsTimer = setTimeout(renderJobs, 1000);
+  $('#pipeHead').classList.toggle('hidden', !r.jobs.length);
+  $('#pipeSub').textContent = active ? `${active} to go` : 'nothing running';
+  const rows = r.jobs.map((j, i) => {
+    const open = i < active || j.status === 'failed' || (i === active && j.status === 'done');   // older results stay one line
     const tag = { queued: '', running: 'amber', done: 'green', failed: 'red', cancelled: '' }[j.status];
     const right = j.status === 'done' && j.run_id ? `<a data-open="${esc(j.run_id)}">view result →</a>`
       : j.status === 'queued' ? `<a data-cancel="${esc(j.id)}">cancel</a>` : '';
     return `<div class="job"><span class="tf">${esc(j.timeframe)}</span>
       <span>${j.strategy ? esc(`${j.strategy.name} v${j.strategy.version}`) + ' · ' : ''}${esc(j.symbol)} · ${esc(j.from)} → ${esc(j.to)} · ${esc(MODEL_TXT[j.model] || j.model)} · $${Number(j.deposit).toLocaleString('en-US')}${j.note ? ' · <span class="sub">' + esc(j.note) + '</span>' : ''}</span>
       <span class="sub">${fmtSec(j.elapsed)}</span><span><span class="tag ${tag}">${j.status === 'queued' ? `in queue #${queue.indexOf(j.id) + 1}` : esc(j.status)}</span> ${right}</span>
-      ${jobProgress(j)}${j.error ? `<div class="err">${esc(j.error)}</div>` : ''}</div>`;
+      ${open ? jobProgress(j) : ''}${j.error ? `<div class="err">${esc(j.error)}</div>` : ''}</div>`;
   });
   $('#jobList').innerHTML = [...rows.slice(0, active), ...(rows.length ? [reopen] : []), ...rows.slice(active)].join('');
 }
@@ -405,7 +412,8 @@ $('#btForm').addEventListener('submit', async (e) => {
   try {
     const r = await api('/api/tester/run', { method: 'POST', body: JSON.stringify(body) });
     toast(r.ok ? `Queued ${tfs.length} run${tfs.length > 1 ? 's' : ''}: ${tfs.join(', ')}` : (r.body && r.body.error) || 'Failed');
-    renderJobs();
+    await renderJobs();
+    if (r.ok) $('#pipeHead').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } finally { $('#runBtn').disabled = false; }
 });
 

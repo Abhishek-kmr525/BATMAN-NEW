@@ -339,7 +339,7 @@ MAX_QUEUE = 20
 SLOW_LOAD_SEC = 120           # no progress from the EA after this long: say what it may be
 
 # The steps of one run, in order. "close" is only there when MT5 had to be closed first.
-STEPS = {"close": "Close MT5", "load": "Open MT5, load prices", "test": "Test the strategy", "save": "Save the result"}
+STEPS = {"sent": "Request received", "close": "Close MT5", "load": "Open MT5, load prices", "test": "Test the strategy", "save": "Save the result"}
 
 STORE = StrategyStore(os.environ.get("BATMAN_STORE_DIR", ROOT / "store"), TIMEFRAMES, SYMBOL_RE)
 
@@ -456,7 +456,8 @@ def _set(job, **kw):
 
 
 def _step(job, key, note=""):
-    _set(job, step=key, step_at=time.time(), note=note)
+    now = time.time()
+    _set(job, step=key, step_at=now, note=note, step_starts=dict(job["step_starts"], **{key: now}))
 
 
 def _progress_file(job):
@@ -501,7 +502,7 @@ def _run_job(job):
             return _set(job, status="failed",
                         error="MT5 is open. Close MT5 (or tick 'Close MT5 during the run') and press Run again. "
                               "You can also run it from MT5's Strategy Tester: results show here automatically.")
-        _set(job, status="running", steps=["close"] + job["steps"], started_at=time.time())
+        _set(job, status="running", steps=["sent", "close"] + job["steps"][1:], started_at=time.time())
         _step(job, "close")
         if not mt5_quit():
             return _set(job, status="failed", error="Could not close MT5. Close it yourself and run again.")
@@ -582,15 +583,25 @@ def _worker():
 threading.Thread(target=_worker, daemon=True, name="tester-worker").start()
 
 
+def _step_seconds(job, key):
+    """How long a step took, or has been running. None if it did not start."""
+    start = job["step_starts"].get(key)
+    if start is None:
+        return None
+    later = [t for t in job["step_starts"].values() if t > start]
+    return round(min(later, default=job["finished_at"] or time.time()) - start)
+
+
 STEPS_STATE = {"running": "running", "failed": "failed"}       # state of the step a job is at
 
 
 def _public(job):
     """A job as the page shows it, with every step marked waiting, running, done or failed."""
-    j = {k: v for k, v in job.items() if k != "step_at"}
+    j = {k: v for k, v in job.items() if k not in ("step_at", "step_starts")}
     now, at = STEPS_STATE.get(job["status"], "waiting"), job["step"]
     reached = job["steps"].index(at) if at in job["steps"] else 0
-    j["steps"] = [dict(label=STEPS[k], state="done" if job["status"] == "done" or (at and i < reached)
+    j["steps"] = [dict(label=STEPS[k], seconds=_step_seconds(job, k),
+                       state="done" if k == "sent" or job["status"] == "done" or (at and i < reached)
                        else now if at and i == reached else "waiting") for i, k in enumerate(job["steps"])]
     pct = (job["progress"] or {}).get("percent", 0)
     if job["status"] == "running" and at == "test" and pct >= 5:   # earlier than that is only a guess
@@ -681,7 +692,7 @@ def api_tester_run():
             job = dict(id=secrets.token_hex(4), symbol=symbol, timeframe=tf, model=model, leverage=lev,
                        deposit=deposit, close_mt5=close_mt5, strategy=strategy, status="queued", created_at=time.time(),
                        started_at=None, finished_at=None, run_id=None, error=None, note="",
-                       steps=["load", "test", "save"], step=None, step_at=None, progress=None,
+                       steps=["sent", "load", "test", "save"], step=None, step_at=None, step_starts={}, progress=None,
                        **{"from": f, "to": t})
             new.append(job)
         if strategy:                                               # saved before the worker can pick a job up

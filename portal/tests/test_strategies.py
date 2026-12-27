@@ -160,8 +160,8 @@ class Api(unittest.TestCase):
             popen.return_value.poll.side_effect = mt5_exits_on_third_look
             server._run_job(job)
             self.assertEqual(server.REOPEN["state"], "waiting")
-        self.assertEqual(seen[0], ["done", "running", "waiting", "waiting"])
-        self.assertEqual(seen[1], ["done", "done", "running", "waiting"])
+        self.assertEqual(seen[0], ["done", "done", "running", "waiting", "waiting"])
+        self.assertEqual(seen[1], ["done", "done", "done", "running", "waiting"])
         self.assertEqual(job["progress"], dict(percent=50.0, sim_date="2026-01-06", trades=4, balance=10100.5))
         self.assertEqual((job["status"], job["run_id"]), ("done", "run9"))
         self.assertFalse((base / "progress" / f"{job['id']}.json").exists())
