@@ -185,6 +185,34 @@ class Api(unittest.TestCase):
         self.assertEqual((job["status"], job["run_id"]), ("done", "run9"))
         self.assertFalse((base / "progress" / f"{job['id']}.json").exists())
 
+    def test_a_run_on_the_server_always_closes_mt5(self):
+        for always_on in (False, True):
+            server.JOBS.clear()
+            with self.subTest(always_on), mock.patch.object(server, "MT5_ALWAYS_ON", always_on):
+                self.run_backtest("")
+                self.assertEqual(server.JOBS[0]["close_mt5"], always_on)
+
+    def test_close_removes_a_row_and_stops_a_running_test(self):
+        self.run_backtest(""); self.run_backtest("")
+        done, running, queued, last = server.JOBS
+        done["status"] = "done"; running.update(status="running", step="test")
+        for j in (done, running, queued):
+            self.assertEqual(self.c.post(f"/api/tester/jobs/{j['id']}/close").status_code, 200)
+        self.assertEqual(server.JOBS, [running, last])
+        self.assertTrue(running["stop"])
+        half = Path(os.environ["BATMAN_DATA_DIR"]) / "results/half"
+        other = half.with_name("other")
+        for folder, tag in ((half, running["id"]), (other, "x")):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "run.json").write_text(json.dumps(dict(tag=tag)))
+        with self.assertRaises(server.Stopped):
+            server._wait_while(lambda: True, running, server.time.time() + 5)
+        with mock.patch.object(server, "mt5_running", return_value=True), mock.patch.object(server.time, "sleep"), \
+                mock.patch.object(server, "mt5_quit", return_value=False), mock.patch.object(server, "mt5_force_quit") as force:
+            server._stop_job(running)
+        force.assert_called_once()
+        self.assertEqual((running["status"], half.exists(), other.exists()), ("cancelled", False, True))
+
     def test_jobs_are_listed_in_the_order_they_run(self):
         self.run_backtest(""); self.run_backtest("")
         for j, status in zip(server.JOBS, ("done", "running", "queued", "queued")):

@@ -5,11 +5,14 @@ const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 
 // ------------------------------------------------------------ helpers
+let pageVersion = null, outdated = false, btTouched = 0;   // btTouched: when the backtest form was last changed
 async function api(path, opts = {}) {
   const r = await fetch(path, {
     headers: { 'Content-Type': 'application/json' },
     credentials: 'same-origin', ...opts,
   });
+  const v = r.headers.get('X-Page-Version');
+  if (v) { outdated = pageVersion !== null && v !== pageVersion; pageVersion = pageVersion ?? v; }
   if (r.status === 401 && !path.startsWith('/api/auth/')) { showVault(); throw new Error('auth'); }
   let body = null;
   try { body = await r.json(); } catch (_) { /* empty */ }
@@ -345,6 +348,7 @@ async function initBtForm() {
   if (testerCfg) return;
   const c = (await api('/api/tester/config')).body; if (!c) return;
   testerCfg = c; const d = c.defaults;
+  if (c.mt5_always_on) $('#fClose').closest('label').classList.add('hidden');   // the server does it for every run
   $('#fSymbol').value = d.symbol; $('#fFrom').value = d.from; $('#fTo').value = d.to; $('#fTo').max = d.to;
   $('#fModel').value = d.model; $('#fDeposit').value = d.deposit;
   $('#fLev').innerHTML = c.leverages.map((l) => `<option ${l === d.leverage ? 'selected' : ''}>${l}</option>`).join('');
@@ -374,7 +378,7 @@ async function renderJobs() {
   await fillStrategySelect();
   const r = (await api('/api/tester/jobs')).body; if (!r) return;
   mt5Open = r.mt5_running;
-  $('#mt5State').innerHTML = !testerCfg?.mt5_found ? '<span class="neg">MT5 not found</span>' : r.mt5_running ? 'MT5 is open' : 'MT5 closed · ready';
+  $('#mt5State').innerHTML = !testerCfg?.mt5_found ? '<span class="neg">MT5 not found</span>' : testerCfg.mt5_always_on ? 'MT5 closes for the test and opens again after it' : r.mt5_running ? 'MT5 is open' : 'MT5 closed · ready';
   const queue = r.jobs.filter((j) => j.status === 'queued').map((j) => j.id);
   const reopen = r.reopen ? `<div class="reopen ${r.reopen}">${REOPEN_TXT[r.reopen]}</div>` : '';
   const active = r.jobs.filter((j) => ['running', 'queued'].includes(j.status)).length;
@@ -386,29 +390,38 @@ async function renderJobs() {
     const open = i < active || j.status === 'failed' || (i === active && j.status === 'done');   // older results stay one line
     const tag = { queued: '', running: 'amber', done: 'green', failed: 'red', cancelled: '' }[j.status];
     const right = j.status === 'done' && j.run_id ? `<a data-open="${esc(j.run_id)}">view result →</a>`
-      : j.status === 'queued' ? `<a data-cancel="${esc(j.id)}">cancel</a>` : '';
+      : '';
+    const x = { running: 'Stop this test', queued: 'Take out of the queue' }[j.status] || 'Remove from this list';
     return `<div class="job"><span class="tf">${esc(j.timeframe)}</span>
       <span>${j.strategy ? esc(`${j.strategy.name} v${j.strategy.version}`) + ' · ' : ''}${esc(j.symbol)} · ${esc(j.from)} → ${esc(j.to)} · ${esc(MODEL_TXT[j.model] || j.model)} · $${Number(j.deposit).toLocaleString('en-US')}${j.note ? ' · <span class="sub">' + esc(j.note) + '</span>' : ''}</span>
-      <span class="sub">${fmtSec(j.elapsed)}</span><span><span class="tag ${tag}">${j.status === 'queued' ? `in queue #${queue.indexOf(j.id) + 1}` : esc(j.status)}</span> ${right}</span>
+      <span class="sub">${fmtSec(j.elapsed)}</span><span><span class="tag ${tag}">${j.status === 'queued' ? `in queue #${queue.indexOf(j.id) + 1}` : esc(j.status)}</span> ${right}
+        <button type="button" class="x" data-close="${esc(j.id)}" data-running="${j.status === 'running' ? 1 : ''}" title="${x}" aria-label="${x}" ${j.stop && j.status === 'running' ? 'disabled' : ''}>×</button></span>
       ${open ? jobProgress(j) : ''}${j.error ? `<div class="err">${esc(j.error)}</div>` : ''}</div>`;
   });
   $('#jobList').innerHTML = [...rows.slice(0, active), ...(rows.length ? [reopen] : []), ...rows.slice(active)].join('');
 }
 $('#jobList').addEventListener('click', async (e) => {
-  const o = e.target.closest('[data-open]'), c = e.target.closest('[data-cancel]');
+  const o = e.target.closest('[data-open]'), c = e.target.closest('[data-close]');
   if (o) { selectedRun = o.dataset.open; renderBacktest(); }
-  if (c) { await api(`/api/tester/jobs/${encodeURIComponent(c.dataset.cancel)}/cancel`, { method: 'POST', body: '{}' }); renderJobs(); }
+  if (c) {
+    if (c.dataset.running && !confirm('Stop this test? It gives no result. The next test in the queue starts, or MT5 and the live EA open again.')) return;
+    const r = await api(`/api/tester/jobs/${encodeURIComponent(c.dataset.close)}/close`, { method: 'POST', body: '{}' });
+    if (!r.ok) toast(r.body?.error || 'Failed');
+    renderJobs();
+  }
 });
+$('#btForm').addEventListener('input', () => { btTouched = Date.now(); });
 $('#btForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const tfs = $$('#fTfs input:checked').map((i) => i.value);
   if (!tfs.length) return toast('Pick at least one timeframe');
   // MT5 runs one copy at a time, so an open MT5 has to be closed for the test: ask instead of failing
+  // (on the server it always closes by itself: ask only when the EA has open positions)
   if (mt5Open && !$('#fClose').checked) {
     const live = (await api('/api/live')).body, open = live?.online ? live.status.positions.length : 0;
-    if (!confirm('MT5 is open. It will be closed for the backtest and opened again after it.\n\nThe live EA is interrupted during that time.' +
+    if ((open || !testerCfg?.mt5_always_on) && !confirm('MT5 is open. It will be closed for the backtest and opened again after it.\n\nThe live EA is interrupted during that time.' +
       (open ? `\n\n${open} position${open > 1 ? 's are' : ' is'} open now. The EA will not look after ${open > 1 ? 'them' : 'it'} in that time; only the stop-loss and take-profit at the broker stay.` : '') + '\n\nStart?')) return;
-    $('#fClose').checked = true;
+    if (!testerCfg?.mt5_always_on) $('#fClose').checked = true;
   }
   const body = { strategy_id: $('#fStrategy').value, symbol: $('#fSymbol').value.trim(), timeframes: tfs, from: $('#fFrom').value, to: $('#fTo').value,
     model: $('#fModel').value, deposit: Number($('#fDeposit').value), leverage: $('#fLev').value, close_mt5: $('#fClose').checked };
@@ -416,6 +429,7 @@ $('#btForm').addEventListener('submit', async (e) => {
   try {
     const r = await api('/api/tester/run', { method: 'POST', body: JSON.stringify(body) });
     toast(r.ok ? `Queued ${tfs.length} run${tfs.length > 1 ? 's' : ''}: ${tfs.join(', ')}` : (r.body && r.body.error) || 'Failed');
+    if (r.ok) btTouched = 0;
     await renderJobs();
     if (r.ok) $('#pipeHead').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } finally { $('#runBtn').disabled = false; }
@@ -545,13 +559,18 @@ $$('.controls [data-cmd]').forEach((b) => b.addEventListener('click', async () =
 // ------------------------------------------------------------ polling
 let pollH = null;
 async function refresh() {
+  // the portal was updated while this page was open: load the new page, unless something is being filled in
+  if (outdated && Date.now() - btTouched > 120000 && $('#stForm').classList.contains('hidden')) return location.reload();
   try {
+    if (view === 'strategies' || view === 'backtest') setConn((await api('/api/live')).body);
     if (view === 'dashboard') await renderDashboard();
     else if (view === 'live') await renderLive();
     else if (view === 'strategies') await renderStrategies();
     else await renderBacktest();
   } catch (e) { if (e.message !== 'auth') console.error(e); }
 }
+// a tab in the background is slowed down by the browser: catch up at once when it is looked at again
+document.addEventListener('visibilitychange', () => { if (!document.hidden && pollH) refresh(); });
 function startPolling() { stopPolling(); pollH = setInterval(refresh, 3000); }
 function stopPolling() { if (pollH) clearInterval(pollH); pollH = null; }
 setInterval(() => { $('#clock').textContent = new Date().toLocaleString(); }, 1000);
