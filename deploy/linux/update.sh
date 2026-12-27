@@ -32,12 +32,12 @@ update_code() {
     fi
 }
 
-# compile <folder with BatmanGold.mq5> <MQL5 folder>: true when the log says 0 errors.
+# compile <folder with BatmanGold.mq5>: true when the log says 0 errors.
 # MetaEditor's exit code does not say whether it worked.
 compile() {
     local log
     (cd "$1" && rm -f BatmanGold.log &&
-        timeout 180 wine "$MT5/MetaEditor64.exe" "/compile:BatmanGold.mq5" "/include:$(winepath -w "$2")" /log) >/dev/null 2>&1
+        timeout 180 wine "$MT5/MetaEditor64.exe" "/compile:BatmanGold.mq5" "/include:$(winepath -w "$BASE/build/MQL5")" /log) >/dev/null 2>&1
     log=$(iconv -f utf-16 -t utf-8 "$1/BatmanGold.log" 2>&1 | tr -d '\r' | grep -E 'error|Result|cannot' | tail -5)
     echo "MetaEditor: ${log:-no log}"
     grep -Eq 'Result:? *0 errors' <<<"$log"
@@ -54,8 +54,9 @@ update_ea() {
     [ "$(cat "$BASE/ea-state" 2>/dev/null)" = "$key" ] && return
     # Compile a copy first, so an EA that does not compile never touches the one in MT5
     mkdir -p "$BASE/build" "$mql/Experts"
+    ln -sfn "$mql" "$BASE/build/MQL5"     # MetaEditor cuts an include path from Wine at its first space
     cp "$EA" "$BASE/build/"
-    if compile "$BASE/build" "$mql" && cp "$EA" "$mql/Experts/" && compile "$mql/Experts" "$mql"; then
+    if compile "$BASE/build" && cp "$EA" "$mql/Experts/" && compile "$mql/Experts"; then
         echo "BatmanGold EA compiled into $mql/Experts"
     else
         echo "BatmanGold EA NOT updated"
