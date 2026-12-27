@@ -213,6 +213,23 @@ class Api(unittest.TestCase):
         force.assert_called_once()
         self.assertEqual((running["status"], half.exists(), other.exists()), ("cancelled", False, True))
 
+    def test_mt5_that_stays_open_after_the_test_is_closed(self):
+        self.run_backtest("")
+        job, now, up = server.JOBS[0], [1000.0], [True]
+        job.update(status="running", step="test", started_at=1000.0)
+        folder = Path(os.environ["BATMAN_DATA_DIR"]) / "results/finished"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "run.json").write_text(json.dumps(dict(tag=job["id"])))
+        with mock.patch.object(server.time, "time", side_effect=lambda: now[0]), \
+                mock.patch.object(server.time, "sleep", side_effect=lambda s: now.__setitem__(0, now[0] + s)), \
+                mock.patch.object(server, "mt5_running", side_effect=lambda: up[0]), \
+                mock.patch.object(server, "mt5_quit", return_value=False), \
+                mock.patch.object(server, "mt5_force_quit", side_effect=lambda: up.__setitem__(0, False)) as force:
+            self.assertTrue(server._wait_while(lambda: up[0], job, now[0] + 3600))
+        force.assert_called_once()
+        self.assertEqual(job["step"], "save")
+        self.assertLess(now[0] - 1000, server.EXIT_GRACE_SEC + 5)
+
     def test_jobs_are_listed_in_the_order_they_run(self):
         self.run_backtest(""); self.run_backtest("")
         for j, status in zip(server.JOBS, ("done", "running", "queued", "queued")):
