@@ -87,8 +87,8 @@ class Api(unittest.TestCase):
         for job in server.JOBS:
             job["status"] = "done"
         self.assertEqual(c.get("/healthz").json, dict(ok=True, busy=False))
-        server.JOBS[0]["reopen_mt5"] = True
-        self.assertEqual(c.get("/healthz").json, dict(ok=True, busy=True))
+        with mock.patch.dict(server.REOPEN, state="waiting"):
+            self.assertEqual(c.get("/healthz").json, dict(ok=True, busy=True))
 
     def test_starts_with_the_ea_defaults(self):
         items = self.c.get("/api/strategies").json["strategies"]
@@ -132,6 +132,46 @@ class Api(unittest.TestCase):
         for job in server.JOBS:
             self.assertIn("InpFastEMA=10\r\n", server._ini_text(job))
             self.assertEqual(server.STORE.runs()[job["id"]]["version"], 1)
+
+    def test_steps_and_progress_of_a_run(self):
+        self.run_backtest("")
+        job = server.JOBS[0]
+        job.update({"from": "2026-01-01", "to": "2026-01-11"}, close_mt5=True)
+        steps = lambda: [s["state"] for s in self.c.get("/api/tester/jobs").json["jobs"][0]["steps"]]
+        seen, base = [], Path(os.environ["BATMAN_DATA_DIR"])
+
+        def mt5_exits_on_third_look():                  # stands in for terminal64.exe during the run
+            seen.append(steps())
+            if len(seen) == 1:
+                (base / "progress").mkdir(parents=True, exist_ok=True)
+                (base / "progress" / f"{job['id']}.json").write_text('{"time":"2026-01-06T00:00:00","trades":4,"balance":10100.5}')
+            return None if len(seen) < 3 else 0
+
+        with mock.patch.object(server, "mt5_installed", return_value=True), \
+                mock.patch.object(server, "mt5_running", side_effect=lambda: not seen), \
+                mock.patch.object(server, "mt5_quit", return_value=True), \
+                mock.patch.object(server, "MT5_DIR", Path(_TMP.name)), \
+                mock.patch.object(server, "_win_path", return_value="x.ini"), \
+                mock.patch.object(server, "_ini_text", return_value=""), \
+                mock.patch.object(server, "_find_result", return_value="run9"), \
+                mock.patch.object(server.time, "sleep"), \
+                mock.patch.dict(server.REOPEN), \
+                mock.patch.object(server.subprocess, "Popen") as popen:
+            popen.return_value.poll.side_effect = mt5_exits_on_third_look
+            server._run_job(job)
+            self.assertEqual(server.REOPEN["state"], "waiting")
+        self.assertEqual(seen[0], ["done", "done", "running", "waiting", "waiting"])
+        self.assertEqual(seen[1], ["done", "done", "done", "running", "waiting"])
+        self.assertEqual(job["progress"], dict(percent=50.0, sim_date="2026-01-06", trades=4, balance=10100.5))
+        self.assertEqual((job["status"], job["run_id"]), ("done", "run9"))
+        self.assertFalse((base / "progress" / f"{job['id']}.json").exists())
+
+    def test_jobs_are_listed_in_the_order_they_run(self):
+        self.run_backtest(""); self.run_backtest("")
+        for j, status in zip(server.JOBS, ("done", "running", "queued", "queued")):
+            j.update(status=status, finished_at=1 if status == "done" else None)
+        ids = [j["id"] for j in server.JOBS]
+        self.assertEqual([j["id"] for j in self.c.get("/api/tester/jobs").json["jobs"]], ids[1:] + ids[:1])
 
     def test_run_without_strategy_writes_the_defaults(self):
         self.assertEqual(self.run_backtest("").status_code, 200)

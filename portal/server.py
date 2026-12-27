@@ -336,12 +336,18 @@ SYMBOL_RE = re.compile(r"^[A-Za-z0-9._#+\-]{1,32}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 JOB_TIMEOUT = 4 * 3600
 MAX_QUEUE = 20
+SLOW_LOAD_SEC = 120           # no progress from the EA after this long: say what it may be
+
+# The steps of one run, in order. "close" is only there when MT5 had to be closed first.
+STEPS = {"sent": "Request received", "close": "Close MT5", "load": "Open MT5, load prices", "test": "Test the strategy", "save": "Save the result"}
 
 STORE = StrategyStore(os.environ.get("BATMAN_STORE_DIR", ROOT / "store"), TIMEFRAMES, SYMBOL_RE)
 
 JOBS = []
 JOBS_LOCK = threading.Lock()
 JOBS_WAKE = threading.Event()
+# Set when a run closed MT5: waiting (until the queue is empty) -> running -> done or failed
+REOPEN = {"state": None}
 
 
 def _win_path(p):
@@ -449,6 +455,45 @@ def _set(job, **kw):
         job.update(kw)
 
 
+def _step(job, key, note=""):
+    now = time.time()
+    _set(job, step=key, step_at=now, note=note, step_starts=dict(job["step_starts"], **{key: now}))
+
+
+def _progress_file(job):
+    d = data_dir()
+    return d / "progress" / f"{job['id']}.json" if d else None
+
+
+def _read_progress(job):
+    """Take over what the EA last wrote about this run: simulated time, closed trades, balance."""
+    f = _progress_file(job)
+    p = read_json(f) if f and f.exists() else None
+    try:
+        at = dt.datetime.fromisoformat(p["time"])
+        start, end = (dt.datetime.fromisoformat(job[k]) for k in ("from", "to"))
+        new = dict(percent=round(min(100, max(0, (at - start) / (end - start) * 100)), 1),
+                   sim_date=at.date().isoformat(), trades=int(p["trades"]), balance=float(p["balance"]))
+    except (TypeError, KeyError, ValueError):          # nothing yet, or half written
+        if job["step"] == "load" and time.time() - job["step_at"] > SLOW_LOAD_SEC:
+            _set(job, note="No progress from the EA yet. MT5 may still be downloading prices, "
+                           "or the EA in MT5 is an older version: compile it again to see the %.")
+        return
+    if job["step"] == "load":
+        _step(job, "test")
+    _set(job, progress=new)
+
+
+def _wait_while(alive, job, deadline):
+    """Follow the run while MT5 is up. False = the time limit was reached."""
+    while alive():
+        if time.time() > deadline:
+            return False
+        _read_progress(job)
+        time.sleep(1)
+    return True
+
+
 def _run_job(job):
     if not mt5_installed():
         return _set(job, status="failed", error=f"MT5 not found in {MT5_DIR}")
@@ -457,41 +502,41 @@ def _run_job(job):
             return _set(job, status="failed",
                         error="MT5 is open. Close MT5 (or tick 'Close MT5 during the run') and press Run again. "
                               "You can also run it from MT5's Strategy Tester: results show here automatically.")
-        _set(job, status="running", note="Closing MT5…")
+        _set(job, status="running", steps=["sent", "close"] + job["steps"][1:], started_at=time.time())
+        _step(job, "close")
         if not mt5_quit():
             return _set(job, status="failed", error="Could not close MT5. Close it yourself and run again.")
-        job["reopen_mt5"] = True
+        REOPEN["state"] = "waiting"
 
     ini = MT5_DIR / f"batman_portal_{job['id']}.ini"
     ini.write_text(_ini_text(job), encoding="ascii")
     env = dict(os.environ, WINEPREFIX=str(WINEPREFIX), WINEDEBUG="-all")
     cmd = ([str(WINE)] if USES_WINE else []) + [
         str(MT5_DIR / "terminal64.exe") if not USES_WINE else "terminal64.exe", "/config:" + _win_path(ini)]
-    _set(job, status="running", note="MT5 Strategy Tester running…", started_at=time.time())
+    _set(job, status="running", started_at=job["started_at"] or time.time())
+    _step(job, "load")
     try:
         proc = subprocess.Popen(cmd, cwd=str(MT5_DIR), env=env,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         deadline = time.time() + JOB_TIMEOUT
-        try:
-            proc.wait(timeout=JOB_TIMEOUT)
-        except subprocess.TimeoutExpired:
+        if not _wait_while(lambda: proc.poll() is None, job, deadline):
             proc.kill()
             return _set(job, status="failed", error=f"Timed out after {JOB_TIMEOUT // 3600} h")
         # MT5 may install an update and restart itself with the same /config: wait for that copy too
         time.sleep(5)
-        while mt5_running():
-            if time.time() > deadline:
-                mt5_quit()
-                return _set(job, status="failed", error=f"Timed out after {JOB_TIMEOUT // 3600} h")
-            time.sleep(3)
+        if not _wait_while(mt5_running, job, deadline):
+            mt5_quit()
+            return _set(job, status="failed", error=f"Timed out after {JOB_TIMEOUT // 3600} h")
     except OSError as e:
         return _set(job, status="failed", error=f"Could not start MT5: {e}")
     finally:
-        try:
-            ini.unlink()
-        except OSError:
-            pass
+        for f in (ini, _progress_file(job)):
+            try:
+                f and f.unlink()
+            except OSError:
+                pass
 
+    _step(job, "save")
     time.sleep(2)
     _dir_cache["t"] = 0
     run_id = _find_result(job)
@@ -500,6 +545,18 @@ def _run_job(job):
     else:
         _set(job, status="failed",
              error="MT5 closed but the EA wrote no results. Last tester lines: " + " | ".join(tester_log_tail(3)))
+
+
+def _reopen_mt5(timeout=60):
+    REOPEN["state"] = "running"
+    ok = False
+    try:
+        mt5_open()
+        end = time.time() + timeout
+        while not (ok := mt5_running()) and time.time() < end:
+            time.sleep(1)
+    finally:
+        REOPEN["state"] = "done" if ok else "failed"
 
 
 def _worker():
@@ -519,19 +576,36 @@ def _worker():
             _set(job, finished_at=time.time())
         with JOBS_LOCK:
             more = any(j["status"] == "queued" for j in JOBS)
-            reopen = any(j.get("reopen_mt5") for j in JOBS if j["status"] in ("done", "failed"))
-        if not more and reopen:
-            with JOBS_LOCK:
-                for j in JOBS:
-                    j.pop("reopen_mt5", None)
-            mt5_open()
+        if not more and REOPEN["state"] == "waiting":
+            _reopen_mt5()
 
 
 threading.Thread(target=_worker, daemon=True, name="tester-worker").start()
 
 
+def _step_seconds(job, key):
+    """How long a step took, or has been running. None if it did not start."""
+    start = job["step_starts"].get(key)
+    if start is None:
+        return None
+    later = [t for t in job["step_starts"].values() if t > start]
+    return round(min(later, default=job["finished_at"] or time.time()) - start)
+
+
+STEPS_STATE = {"running": "running", "failed": "failed"}       # state of the step a job is at
+
+
 def _public(job):
-    j = {k: v for k, v in job.items() if k != "reopen_mt5"}
+    """A job as the page shows it, with every step marked waiting, running, done or failed."""
+    j = {k: v for k, v in job.items() if k not in ("step_at", "step_starts")}
+    now, at = STEPS_STATE.get(job["status"], "waiting"), job["step"]
+    reached = job["steps"].index(at) if at in job["steps"] else 0
+    j["steps"] = [dict(label=STEPS[k], seconds=_step_seconds(job, k),
+                       state="done" if k == "sent" or job["status"] == "done" or (at and i < reached)
+                       else now if at and i == reached else "waiting") for i, k in enumerate(job["steps"])]
+    pct = (job["progress"] or {}).get("percent", 0)
+    if job["status"] == "running" and at == "test" and pct >= 5:   # earlier than that is only a guess
+        j["left"] = int((time.time() - job["step_at"]) * (100 - pct) / pct)
     if job["status"] == "running" and job.get("started_at"):
         j["elapsed"] = int(time.time() - job["started_at"])
     elif job.get("started_at") and job.get("finished_at"):
@@ -544,7 +618,7 @@ def healthz():
     """For the server's update script, so it needs no login: is the portal up, and may it be
     restarted now? Busy also covers a finished run whose MT5 still has to be reopened."""
     with JOBS_LOCK:
-        busy = any(j["status"] in ("queued", "running") or j.get("reopen_mt5") for j in JOBS)
+        busy = any(j["status"] in ("queued", "running") for j in JOBS) or REOPEN["state"] in ("waiting", "running")
     return jsonify(ok=True, busy=busy)
 
 
@@ -560,8 +634,13 @@ def api_tester_config():
 
 @app.get("/api/tester/jobs")
 def api_tester_jobs():
+    """The running job, then the queue in the order it will run, then the latest finished ones."""
     with JOBS_LOCK:
-        return jsonify(jobs=[_public(j) for j in reversed(JOBS[-50:])], mt5_running=mt5_running())
+        active = [j for s in ("running", "queued") for j in JOBS if j["status"] == s]
+        ended = sorted((j for j in JOBS if j["status"] not in ("queued", "running")),
+                       key=lambda j: j["finished_at"] or 0, reverse=True)[:10]
+        jobs = [_public(j) for j in active + ended]
+    return jsonify(jobs=jobs, reopen=REOPEN["state"], mt5_running=mt5_running())
 
 
 @app.post("/api/tester/run")
@@ -613,6 +692,7 @@ def api_tester_run():
             job = dict(id=secrets.token_hex(4), symbol=symbol, timeframe=tf, model=model, leverage=lev,
                        deposit=deposit, close_mt5=close_mt5, strategy=strategy, status="queued", created_at=time.time(),
                        started_at=None, finished_at=None, run_id=None, error=None, note="",
+                       steps=["sent", "load", "test", "save"], step=None, step_at=None, step_starts={}, progress=None,
                        **{"from": f, "to": t})
             new.append(job)
         if strategy:                                               # saved before the worker can pick a job up

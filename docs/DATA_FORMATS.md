@@ -59,3 +59,13 @@ results/
 | balance | closed-trade balance |
 | equity | balance + open P&L |
 | drawdown_pct | from peak (per drawdown type in prop rules) |
+
+## 5. `progress/<tag>.json` (portal backtests, while they run)
+
+Written by the EA in the Strategy Tester when `InpRunTag` is set, at most once a second. The portal deletes it after the run.
+
+```json
+{ "time": "2026-03-04T00:00:01", "trades": 12, "balance": 10150.25 }
+```
+
+`time` is the simulated server time the test has reached, `trades` the number of closed trades.
