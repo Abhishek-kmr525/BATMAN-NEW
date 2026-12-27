@@ -31,7 +31,7 @@ python3 -m venv .venv && ./.venv/bin/pip install -r requirements.txt
 ./.venv/bin/python server.py
 ```
 
-Windows server (AWS): see [`deploy/windows/README.md`](../deploy/windows/README.md).
+Servers (AWS): see [`deploy/linux/README.md`](../deploy/linux/README.md) for Ubuntu and [`deploy/windows/README.md`](../deploy/windows/README.md) for Windows.
 
 Open <http://127.0.0.1:8050>.
 
