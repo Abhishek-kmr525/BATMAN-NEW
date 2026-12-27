@@ -2,6 +2,10 @@
 .env
 *.env
 !.env.example
+*.pem
+*.ppk
+*.rdp
+credential*
 
 # Market data and backtest outputs (large, broker-specific)
 data/*
