@@ -7,6 +7,8 @@ Local web portal for the BatmanGold EA. Runs on the same Mac/PC as MetaTrader 5.
 - **Live** – EA state, Algo Trading check, open positions, EA log, closed trades, and Pause / Resume / Close all buttons.
 - **Strategies** – save, edit, duplicate and delete strategies, and start a backtest from any of them.
 - **Backtest** – every MT5 Strategy Tester run of the EA, with metrics, prop-rule pass/fail, equity curve and trade list.
+- **News** – this week's big US events with a countdown, and gold and US dollar headlines. The next big event also shows on the home page, and in the menu one hour before it.
+- **AI** – ChatGPT or Gemini looks at prices and news and gives a gold trade idea with entry, stop-loss and take-profit.
 
 Live and backtest data are kept separate: the EA on a chart writes to `live/`, each tester run writes its own `results/<run_id>/` folder.
 
@@ -51,6 +53,41 @@ A strategy is a named set of BatmanGold inputs (entry rule, stop and target, pos
 - Saved in `portal/store/` (git-ignored, so your settings stay on this computer). Back this folder up to keep them. `BATMAN_STORE_DIR` moves it elsewhere.
 
 Tests: `cd portal && ./.venv/bin/python -m unittest discover tests`
+
+## News
+
+`news.py` reads these sources in the background. All are free and need no account or key.
+
+| Source | What | Read every |
+|---|---|---|
+| Forex Factory weekly export | US events: high and medium impact, bank holidays, with forecast and previous value | hour |
+| FXStreet RSS | headlines, kept only when they are about gold or the US dollar | 5 min |
+| Federal Reserve RSS | monetary policy press releases | 15 min |
+
+- The export has no result ("actual") of an event, and holds the current week only.
+- When a source does not answer, the last good news stays, and the News page marks that source red.
+- The content belongs to its owners and is for personal use: keep the portal behind its passcode and do not republish it.
+- News is only shown, and read by the AI research. It does **not** change the EA's own signals.
+
+Other parts of the portal read it with `NEWS.public()` in `server.py`, pages with `GET /api/news` (login needed). Times are Unix seconds:
+
+```
+{"events":    [{"at", "day", "title", "impact": "high|medium|holiday", "forecast", "previous"}],   oldest first
+ "headlines": [{"at", "title", "url", "source", "topic": "gold|usd"}],                             newest first
+ "sources":   [{"key": "calendar|fxstreet|fed", "name", "ok_at", "late"}]}
+```
+
+## AI research
+
+`ai.py` sends candles (M15 to D1), headlines and coming events to an AI service and gets back buy, sell or wait with entry, stop-loss and take-profit.
+
+- **Keys:** typed on the AI page, one per job. *Trade research* is needed; *News reading* is optional and sums up the news first. Each job can use its own service, key and model. A new key is tried before it is saved. Keys are kept in `ai.json` in the store folder (readable by this user only) and are never sent to the page.
+- **Cost (checked December 2026):** OpenAI has no free plan for these models: it needs at least $5 credit, and one research with GPT-6 Luna costs well under 1 cent. Gemini Flash models are free with a daily limit, but on the free plan Google may use what is sent.
+- **When:** with the button, or every 1, 2 or 4 hours inside the EA's trading hours. At most 24 in 24 hours. It needs the EA on a live chart, because the prices come from there.
+- **Checks:** an idea with a wrong, too near or too far stop, target or entry is shown but never traded.
+- **Result:** each idea is followed on real M5 prices, also when it was not traded, so you can see how good the ideas are first. If one candle holds both stop and target, it counts as the stop. Spread is not included.
+
+**Automatic trading** is off until you switch it on, and works on a **demo account** only; the EA checks that too. It is tied to that account and switches off when another one is connected. MT5 also calls most prop-firm challenge accounts "demo", so look at the account number first. The EA waits for the entry price and then trades with its own lot size and guards (risk per trade, trades per day, daily and total stop, trading hours, one position). Its normal entry rule keeps running beside it. Waiting ideas are dropped when MT5 restarts.
 
 ## Backtests
 

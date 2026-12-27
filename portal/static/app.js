@@ -126,7 +126,7 @@ $('#lockBtn').addEventListener('click', async () => { await api('/api/auth/logou
 // ------------------------------------------------------------ routing
 let view = 'dashboard';
 function go(v) {
-  view = ['dashboard', 'live', 'strategies', 'backtest', 'ai'].includes(v) ? v : 'dashboard';
+  view = ['dashboard', 'live', 'strategies', 'backtest', 'news', 'ai'].includes(v) ? v : 'dashboard';
   $$('.view').forEach((el) => el.classList.toggle('hidden', el.id !== 'view-' + view));
   $$('nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === view));
   refresh();
@@ -547,7 +547,10 @@ async function refresh() {
   try {
     const [live, tester] = (await Promise.all([api('/api/live'), api('/api/tester/jobs')])).map((r) => r.body);
     renderMenuState(live, tester);
-    if (view === 'dashboard') await renderDashboard(live, tester);
+    await loadNews();
+    renderNewsBadge();
+    if (view === 'dashboard') { renderHomeNews(); await renderDashboard(live, tester); }
+    else if (view === 'news') renderNews();
     else if (view === 'live') await renderLive(live, tester);
     else if (view === 'strategies') await renderStrategies();
     else if (view === 'ai') await renderAi();

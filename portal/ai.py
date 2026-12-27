@@ -266,7 +266,7 @@ class AiDesk:
 
     live():     the portal's live status, {"online": bool, "status": the EA's status.json}
     live_dir(): the EA's live folder, or None
-    news():     {"items": [...], "events": [...]} ready for JSON
+    news():     {"items": [...], "events": [...], "late": [names of sources that do not answer]}
     """
 
     def __init__(self, folder, live, live_dir, news):
@@ -434,17 +434,17 @@ class AiDesk:
         try:
             news = self.news()
         except Exception:                                     # the feed must never stop the research
-            news = dict(items=[], events=[])
-        note, read = None, None
+            news = dict(items=[], events=[], late=["the news feed"])
+        note, read = f"No fresh news from: {', '.join(news['late'])}." if news["late"] else None, None
         if "news" in s["jobs"] and (news["items"] or news["events"]):
             try:
                 read = ask(s["jobs"]["news"], NEWS_PROMPT, dict(now_utc=utc(m["time"]), **news), NEWS_SCHEMA)
             except AiError as e:
-                note = f"News reading did not work: {e}"
+                note = f"{note or ''} News reading did not work: {e}".strip()
         data = dict(now_utc=utc(m["time"]), symbol=m["symbol"], bid=m["bid"], ask=m["ask"],
                     atr={tf: round(atr(m["candles"][tf]), 2) for tf in ("M15", "H1", "H4", "D1")},
                     candles={tf: [[utc(c[0]), *c[1:5]] for c in m["candles"][tf]] for tf in ("M15", "H1", "H4", "D1")},
-                    economic_events=news["events"], **(dict(news_summary=read) if read else dict(headlines=news["items"])))
+                    economic_events=news["events"], sources_not_updated=news["late"], **(dict(news_summary=read) if read else dict(headlines=news["items"])))
         job = s["jobs"]["research"]
         idea = check_idea(ask(job, IDEA_PROMPT, data, IDEA_SCHEMA), m)
         at = time.time()

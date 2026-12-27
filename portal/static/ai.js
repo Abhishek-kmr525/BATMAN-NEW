@@ -75,7 +75,7 @@ async function renderAi() {
   $('#aiAutoTxt').innerHTML = s.auto ? `<b class="pos">On</b> for demo account ${esc(s.auto.login)} @ ${esc(s.auto.server)}. New ideas are traded by themselves.`
     : `<b>Off.</b> Ideas are only shown.${s.auto_problem ? ` ${esc(s.auto_problem)}.`.replace('..', '.') : ''}`;
 
-  const html = Object.entries(s.jobs).map(([n, j]) => aiKeyForm(n, j, s.providers)).join('');
+  const html = ['research', 'news'].map((n) => aiKeyForm(n, s.jobs[n], s.providers)).join('');
   if (html !== aiKeysHtml && !aiTyping()) { $('#aiKeys').innerHTML = aiKeysHtml = html; $$('#aiKeys form').forEach(aiSyncForm); }
 }
 

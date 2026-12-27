@@ -67,7 +67,7 @@ class Desk(unittest.TestCase):
         self.status = dict(account=dict(login=5, server="Demo", trade_mode="demo"), ai=dict(id="", state="", note=""),
                            limits=dict(session="0:00-24:00"))
         self.online = True
-        self.feed = dict(items=[dict(title="Gold up")], events=[])
+        self.feed = dict(items=[dict(title="Gold up")], events=[], late=[])
         self.desk = ai.AiDesk(self.store, lambda: dict(online=self.online, status=self.status), lambda: self.dir, lambda: self.feed)
         self.write(market())
 
