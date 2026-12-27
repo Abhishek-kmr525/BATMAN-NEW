@@ -81,7 +81,7 @@ Other parts of the portal read it with `NEWS.public()` in `server.py`, pages wit
 
 `ai.py` sends candles (M15 to D1), headlines and coming events to an AI service and gets back buy, sell or wait with entry, stop-loss and take-profit.
 
-- **Keys:** typed on the AI page, one per job. *Trade research* is needed; *News reading* is optional and sums up the news first. Each job can use its own service, key and model. A new key is tried before it is saved. Keys are kept in `ai.json` in the store folder (readable by this user only) and are never sent to the page.
+- **Keys:** typed on the AI page, one per job. *Trade research* is needed; *News reading* is optional and sums up the news first. Each job can use its own service, key and model. A new key is tried before it is saved. Keys are kept in `ai.json` in the store folder (readable by this user only; on Windows the rights of that folder decide) and are never sent to the page.
 - **Cost (checked December 2026):** OpenAI has no free plan for these models: it needs at least $5 credit, and one research with GPT-6 Luna costs well under 1 cent. Gemini Flash models are free with a daily limit, but on the free plan Google may use what is sent.
 - **When:** with the button, or every 1, 2 or 4 hours inside the EA's trading hours. At most 24 in 24 hours. It needs the EA on a live chart, because the prices come from there.
 - **Checks:** an idea with a wrong, too near or too far stop, target or entry is shown but never traded.

@@ -94,7 +94,8 @@ class Desk(unittest.TestCase):
     def test_key_is_saved_privately_and_never_returned(self):
         self.http()
         self.key()
-        self.assertEqual(stat.S_IMODE(os.stat(self.desk.file).st_mode), 0o600)
+        if os.name == "posix":                             # Windows has no such mode: the folder's own rights count there
+            self.assertEqual(stat.S_IMODE(os.stat(self.desk.file).st_mode), 0o600)
         self.assertNotIn(KEY, json.dumps(self.desk.state()))
         job = self.desk.state()["jobs"]["research"]
         self.assertEqual((job["has_key"], job["model"], job["models"]), (True, "gpt-6-luna", ["gpt-6.2-sol", "gpt-6-luna"]))

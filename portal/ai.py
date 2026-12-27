@@ -286,7 +286,7 @@ class AiDesk:
 
     @staticmethod
     def _write(path, text):
-        """Whole file or nothing, readable by this user only from the first byte."""
+        """Whole file or nothing, readable by this user only from the first byte (on Windows the folder's rights decide)."""
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
