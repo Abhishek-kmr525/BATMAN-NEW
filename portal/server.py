@@ -14,8 +14,9 @@ Environment variables (all optional):
     BATMAN_HOST       bind address, default 127.0.0.1 (this computer only)
     BATMAN_MT5_DIR    MT5 install folder (with terminal64.exe), for portal-started backtests
     BATMAN_MT5_DATA_DIR  MT5 data folder (with MQL5 and Tester), if it is not the install folder
-    BATMAN_WINE       wine binary used to start MT5 on macOS
-    BATMAN_WINEPREFIX wine prefix of the MT5 install on macOS
+    BATMAN_WINE       wine binary used to start MT5 on macOS and Linux
+    BATMAN_WINEPREFIX wine prefix of the MT5 install on macOS and Linux
+    BATMAN_MT5_SERVICE  Linux: systemd service that opens MT5, default batman-mt5
     BATMAN_STORE_DIR  folder for saved strategies, default portal/store
 """
 
@@ -149,6 +150,7 @@ _CANDIDATE_GLOBS = [
     f"~/Library/Application Support/net.metaquotes.wine.metatrader5/{_COMMON}",
     f"~/Library/Application Support/*/{_COMMON}",
     f"~/Library/Application Support/*/*/*/{_COMMON}",
+    f"{os.environ.get('BATMAN_WINEPREFIX', '~/.mt5')}/{_COMMON}",     # Linux
     f"~/.wine/{_COMMON}",
     "~/AppData/Roaming/MetaQuotes/Terminal/Common/Files",            # Windows
 ]
@@ -311,16 +313,19 @@ def api_backtest(run_id):
 
 # ---------------------------------------------------------------- tester runner
 # Starts MT5 Strategy Tester runs from the portal: writes a tester .ini and
-# launches terminal64.exe /config:<ini> (through wine on macOS). The EA writes
+# launches terminal64.exe /config:<ini> (through wine on macOS and Linux). The EA writes
 # results/<run_id>/ at the end of each run exactly like a manual tester run.
 
 IS_MAC = sys.platform == "darwin"
+USES_WINE = sys.platform != "win32"
 WINEPREFIX = Path(os.environ.get(
-    "BATMAN_WINEPREFIX", "~/Library/Application Support/net.metaquotes.wine.metatrader5")).expanduser()
-WINE = Path(os.environ.get("BATMAN_WINE", "/Applications/MetaTrader 5.app/Contents/SharedSupport/wine/bin/wine"))
+    "BATMAN_WINEPREFIX",
+    "~/Library/Application Support/net.metaquotes.wine.metatrader5" if IS_MAC else "~/.mt5")).expanduser()
+WINE = Path(os.environ.get("BATMAN_WINE",
+    "/Applications/MetaTrader 5.app/Contents/SharedSupport/wine/bin/wine" if IS_MAC else "/usr/bin/wine"))
 MT5_DIR = Path(os.environ.get(
     "BATMAN_MT5_DIR",
-    WINEPREFIX / "drive_c/Program Files/MetaTrader 5" if IS_MAC else r"C:\Program Files\MetaTrader 5")).expanduser()
+    WINEPREFIX / "drive_c/Program Files/MetaTrader 5" if USES_WINE else r"C:\Program Files\MetaTrader 5")).expanduser()
 MT5_DATA_DIR = Path(os.environ.get("BATMAN_MT5_DATA_DIR", MT5_DIR)).expanduser()
 MT5_APP_NAME = "MetaTrader 5"
 
@@ -340,20 +345,20 @@ JOBS_WAKE = threading.Event()
 
 
 def _win_path(p):
-    """Mac path inside the wine prefix -> C:\\... path for terminal64.exe."""
-    if not IS_MAC:
+    """Path inside the wine prefix -> C:\\... path for terminal64.exe."""
+    if not USES_WINE:
         return str(p)
     rel = Path(p).relative_to(WINEPREFIX / "drive_c")
     return "C:\\" + "\\".join(rel.parts)
 
 
 def mt5_installed():
-    return (MT5_DIR / "terminal64.exe").exists() and (not IS_MAC or WINE.exists())
+    return (MT5_DIR / "terminal64.exe").exists() and (not USES_WINE or WINE.exists())
 
 
 def mt5_running():
     try:
-        if IS_MAC:
+        if USES_WINE:
             return subprocess.run(["pgrep", "-f", "terminal64.exe"], capture_output=True).returncode == 0
         out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq terminal64.exe"], capture_output=True, text=True).stdout
         return "terminal64.exe" in out
@@ -362,7 +367,7 @@ def mt5_running():
 
 
 def mt5_quit(timeout=90):
-    if IS_MAC:
+    if USES_WINE:
         env = dict(os.environ, WINEPREFIX=str(WINEPREFIX), WINEDEBUG="-all")
         subprocess.run([str(WINE), "taskkill", "/IM", "terminal64.exe"], capture_output=True, env=env, timeout=60)
     else:
@@ -379,6 +384,9 @@ def mt5_open():
     try:
         if IS_MAC:
             subprocess.Popen(["open", "-a", MT5_APP_NAME])
+        elif USES_WINE:
+            service = os.environ.get("BATMAN_MT5_SERVICE", "batman-mt5")
+            subprocess.run(["sudo", "-n", "systemctl", "restart", service], capture_output=True)
         else:
             subprocess.Popen([str(MT5_DIR / "terminal64.exe")], cwd=str(MT5_DIR))
     except OSError:
@@ -457,8 +465,8 @@ def _run_job(job):
     ini = MT5_DIR / f"batman_portal_{job['id']}.ini"
     ini.write_text(_ini_text(job), encoding="ascii")
     env = dict(os.environ, WINEPREFIX=str(WINEPREFIX), WINEDEBUG="-all")
-    cmd = ([str(WINE)] if IS_MAC else []) + [
-        str(MT5_DIR / "terminal64.exe") if not IS_MAC else "terminal64.exe", "/config:" + _win_path(ini)]
+    cmd = ([str(WINE)] if USES_WINE else []) + [
+        str(MT5_DIR / "terminal64.exe") if not USES_WINE else "terminal64.exe", "/config:" + _win_path(ini)]
     _set(job, status="running", note="MT5 Strategy Tester running…", started_at=time.time())
     try:
         proc = subprocess.Popen(cmd, cwd=str(MT5_DIR), env=env,

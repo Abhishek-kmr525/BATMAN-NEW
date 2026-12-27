@@ -1,0 +1,55 @@
+# Runs the real server setup on a clean Ubuntu machine, with MT5, before it reaches the server.
+name: Linux setup
+
+on:
+  pull_request:
+    paths: ['deploy/linux/**', 'portal/**', 'mt5/**', '.github/workflows/linux-setup.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BRANCH: ${{ github.head_ref }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up
+        run: timeout 1200 bash deploy/linux/setup.sh
+
+      - name: MT5 runs, the EA is compiled, nothing is open to the network
+        run: |
+          pgrep -af terminal64.exe
+          find ~/batman/mt5/drive_c -name BatmanGold.ex5 | grep .
+          ! ss -Hltn | grep -E ':(8050|5901) ' | grep -vE '127\.0\.0\.1|\[::1\]'
+          free -m; ps -eo rss,args --sort=-rss | grep -iE '\.exe|wine' | cut -c1-120 | head
+
+      - name: An update restarts the portal, a broken one is undone
+        run: |
+          app=~/batman/app
+          git clone -q --bare $app /tmp/origin.git
+          git -C $app remote set-url origin /tmp/origin.git
+          git clone -q -b "$BRANCH" /tmp/origin.git /tmp/work
+          cd /tmp/work; git config user.email ci@example.com; git config user.name ci
+          pid() { systemctl show -p MainPID --value batman-portal; }
+          before=$(pid)
+          echo '# harmless' >> portal/server.py; git commit -qam good; git push -q; good=$(git rev-parse HEAD)
+          for _ in $(seq 40); do [ "$(pid)" != "$before" ] && break; sleep 5; done
+          [ "$(pid)" != "$before" ]; [ "$(git -C $app rev-parse HEAD)" = "$good" ]
+          echo 'raise SystemExit(1)' >> portal/server.py; git commit -qam bad; git push -q
+          for _ in $(seq 40); do [ -f ~/batman/bad-commit ] && break; sleep 5; done; sleep 5
+          [ "$(git -C $app rev-parse HEAD)" = "$good" ]
+          curl -fs http://127.0.0.1:8050/healthz; pgrep -f terminal64.exe
+
+      - name: Logs and a picture of the desktop
+        if: always()
+        run: |
+          sudo apt-get install -yq imagemagick >/dev/null
+          DISPLAY=:1 import -window root /tmp/desktop.png || true
+          journalctl -u 'batman-*' --no-pager | tail -80
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: desktop, path: /tmp/desktop.png }
