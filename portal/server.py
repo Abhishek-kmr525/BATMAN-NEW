@@ -1,0 +1,628 @@
+"""
+BATMAN portal - local web server.
+
+Runs on the same Mac/PC as MetaTrader 5. Reads the files that the
+BatmanGold EA writes into MT5's "Common/Files/batman" folder and serves
+a passcode-protected dashboard on http://127.0.0.1:8050
+
+    python3 portal/server.py
+
+Environment variables (all optional):
+    BATMAN_DATA_DIR   full path to the ".../Common/Files/batman" folder
+                      (auto-detected on macOS and Windows if not set)
+    BATMAN_PORT       port, default 8050
+    BATMAN_HOST       bind address, default 127.0.0.1 (this computer only)
+    BATMAN_MT5_DIR    MT5 install folder (with terminal64.exe), for portal-started backtests
+    BATMAN_WINE       wine binary used to start MT5 on macOS
+    BATMAN_WINEPREFIX wine prefix of the MT5 install on macOS
+"""
+
+import csv
+import datetime as dt
+import glob
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from flask import Flask, abort, jsonify, request, send_from_directory, session
+
+ROOT = Path(__file__).resolve().parent
+REPO = ROOT.parent
+STATIC = ROOT / "static"
+SECRET_FILE = ROOT / ".passcode.json"          # git-ignored
+REPO_RESULTS = REPO / "results"
+
+STALE_AFTER_SEC = 15          # live status older than this = EA offline
+SESSION_HOURS = 12
+MAX_FAILS = 5                 # wrong passcodes before a lockout
+LOCK_SECONDS = 60             # first lockout length; doubles each time
+
+app = Flask(__name__, static_folder=None)
+
+
+# ---------------------------------------------------------------- passcode
+
+def _load_secret():
+    if SECRET_FILE.exists():
+        return json.loads(SECRET_FILE.read_text())
+    data = {"session_key": secrets.token_hex(32)}
+    _save_secret(data)
+    return data
+
+
+def _save_secret(data):
+    SECRET_FILE.write_text(json.dumps(data))
+    try:
+        os.chmod(SECRET_FILE, 0o600)
+    except OSError:
+        pass
+
+
+def _hash(code, salt):
+    return hashlib.pbkdf2_hmac("sha256", code.encode(), bytes.fromhex(salt), 200_000).hex()
+
+
+SECRET = _load_secret()
+app.secret_key = SECRET["session_key"]
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
+                  PERMANENT_SESSION_LIFETIME=SESSION_HOURS * 3600)
+
+LOCK = {"fails": 0, "until": 0.0, "level": 0}
+
+
+def _authed():
+    return session.get("ok") is True and session.get("v") == SECRET.get("salt")
+
+
+@app.before_request
+def guard():
+    p = request.path
+    if p.startswith("/api/") and not p.startswith("/api/auth/") and not _authed():
+        abort(401)
+
+
+@app.get("/api/auth/state")
+def auth_state():
+    return jsonify(has_passcode="hash" in SECRET, authed=_authed(),
+                   locked_for=max(0, int(LOCK["until"] - time.time())))
+
+
+@app.post("/api/auth/setup")
+def auth_setup():
+    if "hash" in SECRET:
+        abort(409)
+    code = str((request.get_json(silent=True) or {}).get("code", ""))
+    if len(code) != 4 or not code.isdigit():
+        return jsonify(ok=False, error="4 digits needed"), 400
+    salt = secrets.token_hex(16)
+    SECRET.update(salt=salt, hash=_hash(code, salt))
+    _save_secret(SECRET)
+    session.permanent = True
+    session.update(ok=True, v=salt)
+    return jsonify(ok=True)
+
+
+@app.post("/api/auth/login")
+def auth_login():
+    now = time.time()
+    if now < LOCK["until"]:
+        return jsonify(ok=False, locked_for=int(LOCK["until"] - now)), 429
+    if "hash" not in SECRET:
+        abort(409)
+    code = str((request.get_json(silent=True) or {}).get("code", ""))
+    if len(code) == 4 and code.isdigit() and hmac.compare_digest(_hash(code, SECRET["salt"]), SECRET["hash"]):
+        LOCK.update(fails=0, level=0)
+        session.permanent = True
+        session.update(ok=True, v=SECRET["salt"])
+        return jsonify(ok=True)
+    LOCK["fails"] += 1
+    left = MAX_FAILS - LOCK["fails"]
+    if left <= 0:
+        LOCK["until"] = now + LOCK_SECONDS * (2 ** LOCK["level"])
+        LOCK.update(fails=0, level=LOCK["level"] + 1)
+        return jsonify(ok=False, locked_for=int(LOCK["until"] - now)), 429
+    return jsonify(ok=False, tries_left=left), 401
+
+
+@app.post("/api/auth/logout")
+def auth_logout():
+    session.clear()
+    return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------- data dir
+
+_COMMON = "drive_c/users/*/AppData/Roaming/MetaQuotes/Terminal/Common/Files"
+_CANDIDATE_GLOBS = [
+    f"~/Library/Application Support/net.metaquotes.wine.metatrader5/{_COMMON}",
+    f"~/Library/Application Support/*/{_COMMON}",
+    f"~/Library/Application Support/*/*/*/{_COMMON}",
+    f"~/.wine/{_COMMON}",
+    "~/AppData/Roaming/MetaQuotes/Terminal/Common/Files",            # Windows
+]
+_dir_cache = {"t": 0.0, "dir": None}
+
+
+def data_dir():
+    env = os.environ.get("BATMAN_DATA_DIR")
+    if env:
+        return Path(env).expanduser()
+    if time.time() - _dir_cache["t"] < 30 and _dir_cache["dir"]:
+        return _dir_cache["dir"]
+    found = []
+    for g in _CANDIDATE_GLOBS:
+        for p in glob.glob(os.path.expanduser(g)):
+            found.append(Path(p) / "batman")
+    with_data = [p for p in found if p.exists()]
+    pick = max(with_data, key=lambda p: p.stat().st_mtime) if with_data else (found[0] if found else None)
+    _dir_cache.update(t=time.time(), dir=pick)
+    return pick
+
+
+# ---------------------------------------------------------------- readers
+
+def read_json(path):
+    for _ in range(3):                       # the EA may be mid-write
+        try:
+            return json.loads(Path(path).read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            time.sleep(0.05)
+    return None
+
+
+def read_csv(path, limit=None):
+    try:
+        with open(path, newline="", encoding="utf-8", errors="replace") as f:
+            rows = list(csv.DictReader(f))
+    except OSError:
+        return []
+    return rows[-limit:] if limit else rows
+
+
+def num(v, default=0.0):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def trade_stats(trades):
+    pnl = [num(t.get("pnl")) for t in trades]
+    wins = [p for p in pnl if p > 0]
+    losses = [-p for p in pnl if p <= 0]
+    gl = sum(losses)
+    return {
+        "trades": len(pnl),
+        "net_profit": round(sum(pnl), 2),
+        "win_rate": round(len(wins) / len(pnl) * 100, 2) if pnl else 0,
+        "profit_factor": round(sum(wins) / gl, 2) if gl > 0 else (999 if wins else 0),
+        "avg_win": round(sum(wins) / len(wins), 2) if wins else 0,
+        "avg_loss": round(gl / len(losses), 2) if losses else 0,
+        "avg_r": round(sum(num(t.get("r_multiple")) for t in trades) / len(trades), 2) if trades else 0,
+    }
+
+
+def downsample(rows, n=1500):
+    if len(rows) <= n:
+        return rows
+    step = len(rows) / n
+    return [rows[int(i * step)] for i in range(n)] + [rows[-1]]
+
+
+# ---------------------------------------------------------------- live
+
+def live_dir():
+    d = data_dir()
+    return d / "live" if d else None
+
+
+def live_status():
+    d = live_dir()
+    out = {"data_dir": str(data_dir()) if data_dir() else None, "found": False, "online": False}
+    if not d:
+        return out
+    f = d / "status.json"
+    if not f.exists():
+        return out
+    st = read_json(f)
+    age = time.time() - f.stat().st_mtime
+    out.update(found=True, age_sec=round(age, 1), online=bool(st) and age < STALE_AFTER_SEC and st.get("state") != "stopped", status=st)
+    return out
+
+
+@app.get("/api/live")
+def api_live():
+    return jsonify(live_status())
+
+
+@app.get("/api/live/equity")
+def api_live_equity():
+    d = live_dir()
+    rows = read_csv(d / "equity.csv") if d else []
+    return jsonify(downsample(rows))
+
+
+@app.get("/api/live/trades")
+def api_live_trades():
+    d = live_dir()
+    rows = read_csv(d / "trades.csv") if d else []
+    return jsonify(trades=rows[-300:][::-1], stats=trade_stats(rows))
+
+
+@app.post("/api/live/command")
+def api_live_command():
+    cmd = str((request.get_json(silent=True) or {}).get("cmd", "")).upper()
+    if cmd not in {"PAUSE", "RESUME", "CLOSEALL", "RESETSTOP"}:
+        abort(400)
+    d = live_dir()
+    if not d or not d.exists():
+        return jsonify(ok=False, error="EA data folder not found. Start the EA on a chart first."), 404
+    (d / "command.txt").write_text(cmd, encoding="ascii")
+    return jsonify(ok=True, cmd=cmd)
+
+
+# ---------------------------------------------------------------- backtests
+
+def run_dirs():
+    dirs = []
+    d = data_dir()
+    for base in [d / "results" if d else None, REPO_RESULTS]:
+        if base and base.exists():
+            dirs += [p for p in base.iterdir() if (p / "run.json").exists()]
+    return sorted(dirs, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def run_summary(p):
+    r = read_json(p / "run.json") or {}
+    r["_id"] = p.name
+    r["_mtime"] = p.stat().st_mtime
+    return r
+
+
+@app.get("/api/backtests")
+def api_backtests():
+    return jsonify([run_summary(p) for p in run_dirs()])
+
+
+@app.get("/api/backtests/<run_id>")
+def api_backtest(run_id):
+    for p in run_dirs():
+        if p.name == run_id:
+            trades = read_csv(p / "trades.csv")
+            return jsonify(run=run_summary(p), trades=trades[::-1], equity=downsample(read_csv(p / "equity.csv")),
+                           stats=trade_stats(trades))
+    abort(404)
+
+
+# ---------------------------------------------------------------- tester runner
+# Starts MT5 Strategy Tester runs from the portal: writes a tester .ini and
+# launches terminal64.exe /config:<ini> (through wine on macOS). The EA writes
+# results/<run_id>/ at the end of each run exactly like a manual tester run.
+
+IS_MAC = sys.platform == "darwin"
+WINEPREFIX = Path(os.environ.get(
+    "BATMAN_WINEPREFIX", "~/Library/Application Support/net.metaquotes.wine.metatrader5")).expanduser()
+WINE = Path(os.environ.get("BATMAN_WINE", "/Applications/MetaTrader 5.app/Contents/SharedSupport/wine/bin/wine"))
+MT5_DIR = Path(os.environ.get(
+    "BATMAN_MT5_DIR",
+    WINEPREFIX / "drive_c/Program Files/MetaTrader 5" if IS_MAC else r"C:\Program Files\MetaTrader 5")).expanduser()
+MT5_APP_NAME = "MetaTrader 5"
+
+TIMEFRAMES = {"M1": "M1", "M5": "M5", "M15": "M15", "M30": "M30", "H1": "H1", "H4": "H4", "D1": "D1"}
+MODELS = {"real_ticks": 4, "every_tick": 0, "ohlc_m1": 1, "open_prices": 2}
+LEVERAGES = {"1:30", "1:50", "1:100", "1:200", "1:500"}
+SYMBOL_RE = re.compile(r"^[A-Za-z0-9._#+\-]{1,32}$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+JOB_TIMEOUT = 4 * 3600
+MAX_QUEUE = 20
+
+JOBS = []
+JOBS_LOCK = threading.Lock()
+JOBS_WAKE = threading.Event()
+
+
+def _win_path(p):
+    """Mac path inside the wine prefix -> C:\\... path for terminal64.exe."""
+    if not IS_MAC:
+        return str(p)
+    rel = Path(p).relative_to(WINEPREFIX / "drive_c")
+    return "C:\\" + "\\".join(rel.parts)
+
+
+def mt5_installed():
+    return (MT5_DIR / "terminal64.exe").exists() and (not IS_MAC or WINE.exists())
+
+
+def mt5_running():
+    try:
+        if IS_MAC:
+            return subprocess.run(["pgrep", "-f", "terminal64.exe"], capture_output=True).returncode == 0
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq terminal64.exe"], capture_output=True, text=True).stdout
+        return "terminal64.exe" in out
+    except OSError:
+        return False
+
+
+def mt5_quit(timeout=90):
+    if IS_MAC:
+        env = dict(os.environ, WINEPREFIX=str(WINEPREFIX), WINEDEBUG="-all")
+        subprocess.run([str(WINE), "taskkill", "/IM", "terminal64.exe"], capture_output=True, env=env, timeout=60)
+    else:
+        subprocess.run(["taskkill", "/IM", "terminal64.exe"], capture_output=True)
+    end = time.time() + timeout
+    while time.time() < end:
+        if not mt5_running():
+            return True
+        time.sleep(2)
+    return False
+
+
+def mt5_open():
+    try:
+        if IS_MAC:
+            subprocess.Popen(["open", "-a", MT5_APP_NAME])
+        else:
+            subprocess.Popen([str(MT5_DIR / "terminal64.exe")], cwd=str(MT5_DIR))
+    except OSError:
+        pass
+
+
+def tester_log_tail(n=6):
+    f = MT5_DIR / "Tester" / "logs" / (dt.date.today().strftime("%Y%m%d") + ".log")
+    try:
+        lines = f.read_bytes().decode("utf-16", errors="ignore").splitlines()
+    except OSError:
+        return []
+    out = []
+    for ln in lines[-n:]:
+        parts = ln.split("\t")
+        out.append(parts[-1].strip() if parts else ln)
+    return out
+
+
+def _ini_text(job):
+    d = lambda s: s.replace("-", ".")
+    lines = [
+        "[Tester]",
+        "Expert=BatmanGold.ex5",
+        f"Symbol={job['symbol']}",
+        f"Period={job['timeframe']}",
+        f"Model={MODELS[job['model']]}",
+        "Optimization=0",
+        f"FromDate={d(job['from'])}",
+        f"ToDate={d(job['to'])}",
+        "ForwardMode=0",
+        f"Deposit={job['deposit']}",
+        "Currency=USD",
+        f"Leverage={job['leverage']}",
+        "ExecutionMode=0",
+        "Visual=0",
+        "ShutdownTerminal=1",
+        "[TesterInputs]",
+        "InpTF=0",                         # PERIOD_CURRENT: signals follow the tester timeframe
+        f"InpRunTag={job['id']}",
+    ]
+    return "\r\n".join(lines) + "\r\n"
+
+
+def _find_result(job):
+    """The results/<run_id>/ folder this job produced (by tag, else newest since start)."""
+    newest = None
+    for p in run_dirs():
+        r = read_json(p / "run.json") or {}
+        if r.get("tag") == job["id"]:
+            return p.name
+        if newest is None and p.stat().st_mtime >= job["started_at"] - 5:
+            newest = p.name
+    return newest
+
+
+def _set(job, **kw):
+    with JOBS_LOCK:
+        job.update(kw)
+
+
+def _run_job(job):
+    if not mt5_installed():
+        return _set(job, status="failed", error=f"MT5 not found in {MT5_DIR}")
+    if mt5_running():
+        if not job["close_mt5"]:
+            return _set(job, status="failed",
+                        error="MT5 is open. Close MT5 (or tick 'Close MT5 during the run') and press Run again. "
+                              "You can also run it from MT5's Strategy Tester: results show here automatically.")
+        _set(job, status="running", note="Closing MT5…")
+        if not mt5_quit():
+            return _set(job, status="failed", error="Could not close MT5. Close it yourself and run again.")
+        job["reopen_mt5"] = True
+
+    ini = MT5_DIR / f"batman_portal_{job['id']}.ini"
+    ini.write_text(_ini_text(job), encoding="ascii")
+    env = dict(os.environ, WINEPREFIX=str(WINEPREFIX), WINEDEBUG="-all")
+    cmd = ([str(WINE)] if IS_MAC else []) + [
+        str(MT5_DIR / "terminal64.exe") if not IS_MAC else "terminal64.exe", "/config:" + _win_path(ini)]
+    _set(job, status="running", note="MT5 Strategy Tester running…", started_at=time.time())
+    try:
+        proc = subprocess.Popen(cmd, cwd=str(MT5_DIR), env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.time() + JOB_TIMEOUT
+        try:
+            proc.wait(timeout=JOB_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            return _set(job, status="failed", error=f"Timed out after {JOB_TIMEOUT // 3600} h")
+        # MT5 may install an update and restart itself with the same /config: wait for that copy too
+        time.sleep(5)
+        while mt5_running():
+            if time.time() > deadline:
+                mt5_quit()
+                return _set(job, status="failed", error=f"Timed out after {JOB_TIMEOUT // 3600} h")
+            time.sleep(3)
+    except OSError as e:
+        return _set(job, status="failed", error=f"Could not start MT5: {e}")
+    finally:
+        try:
+            ini.unlink()
+        except OSError:
+            pass
+
+    time.sleep(2)
+    _dir_cache["t"] = 0
+    run_id = _find_result(job)
+    if run_id:
+        _set(job, status="done", run_id=run_id, note="")
+    else:
+        _set(job, status="failed",
+             error="MT5 closed but the EA wrote no results. Last tester lines: " + " | ".join(tester_log_tail(3)))
+
+
+def _worker():
+    while True:
+        job = None
+        with JOBS_LOCK:
+            job = next((j for j in JOBS if j["status"] == "queued"), None)
+        if not job:
+            JOBS_WAKE.wait(5)
+            JOBS_WAKE.clear()
+            continue
+        try:
+            _run_job(job)
+        except Exception as e:                       # keep the worker alive
+            _set(job, status="failed", error=str(e))
+        finally:
+            _set(job, finished_at=time.time())
+        with JOBS_LOCK:
+            more = any(j["status"] == "queued" for j in JOBS)
+            reopen = any(j.get("reopen_mt5") for j in JOBS if j["status"] in ("done", "failed"))
+        if not more and reopen:
+            with JOBS_LOCK:
+                for j in JOBS:
+                    j.pop("reopen_mt5", None)
+            mt5_open()
+
+
+threading.Thread(target=_worker, daemon=True, name="tester-worker").start()
+
+
+def _public(job):
+    j = {k: v for k, v in job.items() if k != "reopen_mt5"}
+    if job["status"] == "running" and job.get("started_at"):
+        j["elapsed"] = int(time.time() - job["started_at"])
+    elif job.get("started_at") and job.get("finished_at"):
+        j["elapsed"] = int(job["finished_at"] - job["started_at"])
+    return j
+
+
+@app.get("/api/tester/config")
+def api_tester_config():
+    today = dt.date.today()
+    return jsonify(mt5_found=mt5_installed(), mt5_running=mt5_running(), mt5_dir=str(MT5_DIR),
+                   timeframes=list(TIMEFRAMES), models=list(MODELS), leverages=sorted(LEVERAGES, key=lambda x: int(x[2:])),
+                   defaults=dict(symbol="XAUUSD", timeframes=["M15"], model="real_ticks", deposit=10000,
+                                 leverage="1:100", **{"from": (today - dt.timedelta(days=365)).isoformat(),
+                                                      "to": today.isoformat()}))
+
+
+@app.get("/api/tester/jobs")
+def api_tester_jobs():
+    with JOBS_LOCK:
+        return jsonify(jobs=[_public(j) for j in reversed(JOBS[-50:])], mt5_running=mt5_running())
+
+
+@app.post("/api/tester/run")
+def api_tester_run():
+    if not request.is_json:
+        abort(415)
+    b = request.get_json(silent=True) or {}
+    err = lambda m: (jsonify(ok=False, error=m), 400)
+    symbol = str(b.get("symbol", "")).strip()
+    if not SYMBOL_RE.match(symbol):
+        return err("Invalid symbol")
+    tfs = b.get("timeframes")
+    if not isinstance(tfs, list) or not tfs or any(t not in TIMEFRAMES for t in tfs):
+        return err("Pick one or more timeframes")
+    tfs = [t for t in TIMEFRAMES if t in tfs]                      # dedupe, fixed order
+    model = b.get("model")
+    if model not in MODELS:
+        return err("Invalid model")
+    lev = b.get("leverage", "1:100")
+    if lev not in LEVERAGES:
+        return err("Invalid leverage")
+    f, t = str(b.get("from", "")), str(b.get("to", ""))
+    try:
+        if not (DATE_RE.match(f) and DATE_RE.match(t)):
+            raise ValueError
+        df, dtt = dt.date.fromisoformat(f), dt.date.fromisoformat(t)
+    except ValueError:
+        return err("Dates must be YYYY-MM-DD")
+    if df >= dtt or dtt > dt.date.today() + dt.timedelta(days=1) or (dtt - df).days > 3660:
+        return err("Date range must be From < To, up to today, at most 10 years")
+    try:
+        deposit = int(b.get("deposit", 10000))
+    except (TypeError, ValueError):
+        return err("Deposit must be a number")
+    if not 100 <= deposit <= 10_000_000:
+        return err("Deposit must be 100 to 10,000,000")
+    close_mt5 = b.get("close_mt5") is True
+    with JOBS_LOCK:
+        if sum(j["status"] in ("queued", "running") for j in JOBS) + len(tfs) > MAX_QUEUE:
+            return err("Too many runs queued")
+        new = []
+        for tf in tfs:
+            job = dict(id=secrets.token_hex(4), symbol=symbol, timeframe=tf, model=model, leverage=lev,
+                       deposit=deposit, close_mt5=close_mt5, status="queued", created_at=time.time(),
+                       started_at=None, finished_at=None, run_id=None, error=None, note="",
+                       **{"from": f, "to": t})
+            JOBS.append(job)
+            new.append(_public(job))
+    JOBS_WAKE.set()
+    return jsonify(ok=True, jobs=new)
+
+
+@app.post("/api/tester/jobs/<job_id>/cancel")
+def api_tester_cancel(job_id):
+    with JOBS_LOCK:
+        for j in JOBS:
+            if j["id"] == job_id and j["status"] == "queued":
+                j.update(status="cancelled", finished_at=time.time())
+                return jsonify(ok=True)
+    return jsonify(ok=False, error="Only queued runs can be cancelled"), 409
+
+
+# ---------------------------------------------------------------- overview
+
+@app.get("/api/overview")
+def api_overview():
+    runs = run_dirs()
+    latest = run_summary(runs[0]) if runs else None
+    d = live_dir()
+    trades = read_csv(d / "trades.csv") if d else []
+    return jsonify(live=live_status(), live_stats=trade_stats(trades), latest_backtest=latest,
+                   backtest_count=len(runs))
+
+
+# ---------------------------------------------------------------- static
+
+@app.get("/")
+def index():
+    return send_from_directory(STATIC, "index.html")
+
+
+@app.get("/static/<path:name>")
+def static_files(name):
+    return send_from_directory(STATIC, name)
+
+
+if __name__ == "__main__":
+    host = os.environ.get("BATMAN_HOST", "127.0.0.1")
+    port = int(os.environ.get("BATMAN_PORT", "8050"))
+    print(f"BATMAN portal: http://{host}:{port}")
+    print(f"MT5 data folder: {data_dir() or 'not found yet (set BATMAN_DATA_DIR)'}")
+    app.run(host=host, port=port, debug=False)

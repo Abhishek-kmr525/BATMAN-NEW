@@ -1,0 +1,695 @@
+//+------------------------------------------------------------------+
+//| BatmanGold.mq5                                                   |
+//| Version 1 EA for XAUUSD on an FTMO-style prop account.           |
+//|                                                                  |
+//| Purpose of v1: prove the full pipeline works (signals, orders,   |
+//| prop-rule guards, data for the portal). It is NOT a tuned        |
+//| strategy.                                                        |
+//|                                                                  |
+//| Data written for the portal (MT5 "Common\Files\batman" folder):  |
+//|   live/status.json   - live state, refreshed every 2 seconds     |
+//|   live/equity.csv    - equity sample every minute                |
+//|   live/trades.csv    - one row per closed trade                  |
+//|   live/command.txt   - written by the portal (PAUSE/RESUME/      |
+//|                        CLOSEALL), read and deleted by the EA     |
+//|   results/<run_id>/  - one folder per Strategy Tester run, in    |
+//|                        the format of docs/DATA_FORMATS.md        |
+//+------------------------------------------------------------------+
+#property copyright "BATMAN-NEW"
+#property version   "1.00"
+#property description "EMA crossover v1 with prop-firm guards. Writes data for the BATMAN portal."
+
+#include <Trade/Trade.mqh>
+
+//--- Strategy
+input group "Strategy"
+input ENUM_TIMEFRAMES InpTF          = PERIOD_CURRENT; // Signal timeframe (Current = chart / tester timeframe)
+input int             InpFastEMA     = 20;         // Fast EMA period
+input int             InpSlowEMA     = 50;         // Slow EMA period
+input int             InpATRPeriod   = 14;         // ATR period
+input double          InpSLATRMult   = 1.5;        // Stop-loss = ATR x this
+input double          InpRR          = 2.0;        // Take-profit = stop distance x this
+
+//--- Position size
+input group "Position size"
+input bool            InpUseFixedLot = true;       // true = fixed lot, false = risk % per trade
+input double          InpFixedLot    = 0.10;       // Fixed lot (when fixed lot is on)
+input double          InpRiskPct     = 0.5;        // Risk % per trade (when fixed lot is off)
+input double          InpMaxRiskPct  = 1.0;        // Skip a trade if its stop would lose more than this %
+input double          InpMaxLot      = 1.00;       // Hard cap on lot size
+
+//--- EA's own guards (stricter than the prop firm)
+input group "EA guards"
+input int             InpMaxTradesDay = 3;         // Max new trades per day
+input double          InpDailyStopPct = 3.0;       // EA stops for the day at this loss % of initial balance
+input double          InpMaxStopPct   = 8.0;       // EA stops completely at this drawdown % of initial balance
+
+//--- Prop firm rules (used for the pass/fail report)
+input group "Prop firm rules"
+input double          InpInitialBalance = 0;       // Initial account balance (0 = read from account)
+input double          InpFirmDailyPct   = 5.0;     // Firm max daily loss %
+input double          InpFirmMaxPct     = 10.0;    // Firm max total loss %
+input double          InpFirmTargetPct  = 10.0;    // Firm profit target %
+
+//--- Session (broker server time)
+input group "Session (server time)"
+input int             InpStartHour       = 9;      // Start hour (new trades allowed from)
+input int             InpEndHour         = 20;     // End hour (no new trades from)
+input int             InpFridayCloseHour = 21;     // Friday: close everything from this hour
+
+//--- System
+input group "System"
+input long            InpMagic       = 770077;     // Magic number
+input string          InpFolder      = "batman";   // Folder inside MT5 Common\Files
+input string          InpRunTag      = "";         // Backtest tag (set by the portal; leave empty)
+
+//--- Globals
+CTrade   trade;
+int      hFast = INVALID_HANDLE, hSlow = INVALID_HANDLE, hATR = INVALID_HANDLE;
+bool     isTester   = false;
+ENUM_TIMEFRAMES sigTF = PERIOD_M15; // resolved signal timeframe
+double   initBal    = 0;      // initial balance used for % limits
+double   dayStartBal = 0;     // balance at start of current server day
+int      dayKey     = 0;      // yyyymmdd of current server day
+int      tradesToday = 0;
+bool     paused     = false;  // set from the portal
+bool     dayBlocked = false;  // daily stop reached
+bool     hardStop   = false;  // max drawdown stop reached
+string   blockReason = "";
+string   lastSignal  = "none";
+datetime lastBar    = 0;
+datetime lastEquityWrite = 0;
+string   logLines[];
+
+//--- Forward declarations
+void WriteStatus(const bool stopping);
+void WriteBacktest();
+void ReadCommand();
+
+//--- Backtest collection (written at the end of the tester run)
+string   btTrades[];
+string   btEquity[];
+double   btPeakEq   = 0;
+double   btMaxDDPct = 0;
+double   btWorstDayPct = 0;
+string   btBreaches = "";
+int      btTradeId  = 0;
+int      btDays     = 0;
+datetime btFirstTime = 0;
+bool     btTargetHit = false;
+
+//+------------------------------------------------------------------+
+//| Helpers                                                          |
+//+------------------------------------------------------------------+
+string LivePath(const string name) { return InpFolder + "\\live\\" + name; }
+
+int DayKeyOf(const datetime t)
+  {
+   MqlDateTime d; TimeToStruct(t, d);
+   return d.year * 10000 + d.mon * 100 + d.day;
+  }
+
+string Iso(const datetime t)
+  {
+   // Server time written as ISO 8601 (no zone conversion; server time is what MT5 shows)
+   string s = TimeToString(t, TIME_DATE | TIME_SECONDS);   // 2026.12.19 15:30:00
+   StringReplace(s, ".", "-");
+   StringReplace(s, " ", "T");
+   return s;
+  }
+
+string JsonEsc(string s)
+  {
+   StringReplace(s, "\\", "\\\\");
+   StringReplace(s, "\"", "'");
+   return s;
+  }
+
+void Log(const string msg)
+  {
+   string line = TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS) + "  " + msg;
+   Print("[BATMAN] ", msg);
+   int n = ArraySize(logLines);
+   if(n >= 40)
+     {
+      for(int i = 1; i < n; i++) logLines[i - 1] = logLines[i];
+      logLines[n - 1] = line;
+     }
+   else
+     {
+      ArrayResize(logLines, n + 1);
+      logLines[n] = line;
+     }
+  }
+
+void AppendLine(const string path, const string header, const string line)
+  {
+   int h = FileOpen(path, FILE_READ | FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON);
+   if(h == INVALID_HANDLE) { Print("[BATMAN] cannot open ", path, " err ", GetLastError()); return; }
+   if(FileSize(h) == 0) FileWriteString(h, header + "\n");
+   FileSeek(h, 0, SEEK_END);
+   FileWriteString(h, line + "\n");
+   FileClose(h);
+  }
+
+void WriteText(const string path, const string text)
+  {
+   int h = FileOpen(path, FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON);
+   if(h == INVALID_HANDLE) { Print("[BATMAN] cannot write ", path, " err ", GetLastError()); return; }
+   FileWriteString(h, text);
+   FileClose(h);
+  }
+
+void WriteLines(const string path, const string header, const string &rows[])
+  {
+   int h = FileOpen(path, FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON);
+   if(h == INVALID_HANDLE) { Print("[BATMAN] cannot write ", path, " err ", GetLastError()); return; }
+   FileWriteString(h, header + "\n");
+   for(int i = 0; i < ArraySize(rows); i++) FileWriteString(h, rows[i] + "\n");
+   FileClose(h);
+  }
+
+int CountMyPositions()
+  {
+   int c = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0) continue;
+      if(PositionGetInteger(POSITION_MAGIC) == InpMagic && PositionGetString(POSITION_SYMBOL) == _Symbol) c++;
+     }
+   return c;
+  }
+
+void CloseAll(const string why)
+  {
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0) continue;
+      if(PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      if(trade.PositionClose(t)) Log("Closed position " + (string)t + " (" + why + ")");
+      else Log("Close failed " + (string)t + " retcode " + (string)trade.ResultRetcode());
+     }
+  }
+
+//--- money lost per 1.0 lot if price moves `dist` against us
+double LossPerLot(const double dist)
+  {
+   // Exact money loss of 1 lot over 'dist' price units (handles contract size and currency)
+   double px = SymbolInfoDouble(_Symbol, SYMBOL_BID), p = 0;
+   if(px > dist && dist > 0 && OrderCalcProfit(ORDER_TYPE_BUY, _Symbol, 1.0, px, px - dist, p) && p < 0)
+      return -p;
+   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tickVal  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE_LOSS);
+   if(tickVal <= 0) tickVal = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   if(tickSize <= 0 || tickVal <= 0) return 0;
+   return dist / tickSize * tickVal;
+  }
+
+double NormalizeLot(double lots)
+  {
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double vmax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   if(step <= 0) step = 0.01;
+   lots = MathFloor(lots / step + 1e-9) * step;
+   lots = MathMin(lots, MathMin(vmax, InpMaxLot));
+   if(lots < vmin) return 0;
+   return NormalizeDouble(lots, 2);
+  }
+
+//--- Rebuild day state (also after a restart in the middle of a day)
+void StartDay()
+  {
+   datetime now = TimeCurrent();
+   dayKey = DayKeyOf(now);
+   dayBlocked = false;
+   tradesToday = 0;
+   datetime dayStart = StringToTime(TimeToString(now, TIME_DATE));
+   double closedToday = 0;
+   if(HistorySelect(dayStart, now + 60))
+     {
+      int n = HistoryDealsTotal();
+      for(int i = 0; i < n; i++)
+        {
+         ulong d = HistoryDealGetTicket(i);
+         long type = HistoryDealGetInteger(d, DEAL_TYPE);
+         if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL) continue;
+         closedToday += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_COMMISSION);
+         if(HistoryDealGetInteger(d, DEAL_MAGIC) == InpMagic && HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_IN) tradesToday++;
+        }
+     }
+   dayStartBal = AccountInfoDouble(ACCOUNT_BALANCE) - closedToday;
+   if(isTester) btDays++;
+   Log("New day " + (string)dayKey + ": start balance " + DoubleToString(dayStartBal, 2) + ", trades so far " + (string)tradesToday);
+  }
+
+//+------------------------------------------------------------------+
+//| Init / deinit                                                    |
+//+------------------------------------------------------------------+
+int OnInit()
+  {
+   isTester = (bool)MQLInfoInteger(MQL_TESTER);
+   sigTF = (InpTF == PERIOD_CURRENT) ? (ENUM_TIMEFRAMES)_Period : InpTF;
+   trade.SetExpertMagicNumber(InpMagic);
+   trade.SetDeviationInPoints(50);
+
+   hFast = iMA(_Symbol, sigTF, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
+   hSlow = iMA(_Symbol, sigTF, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
+   hATR  = iATR(_Symbol, sigTF, InpATRPeriod);
+   if(hFast == INVALID_HANDLE || hSlow == INVALID_HANDLE || hATR == INVALID_HANDLE)
+     { Print("[BATMAN] indicator handle failed"); return INIT_FAILED; }
+
+   string login = (string)AccountInfoInteger(ACCOUNT_LOGIN);
+   string gvInit = "BATMAN_INIT_" + login;
+   if(InpInitialBalance > 0) initBal = InpInitialBalance;
+   else if(!isTester && GlobalVariableCheck(gvInit)) initBal = GlobalVariableGet(gvInit);
+   else
+     {
+      initBal = AccountInfoDouble(ACCOUNT_BALANCE);
+      if(!isTester) GlobalVariableSet(gvInit, initBal);
+     }
+
+   if(!isTester)
+     {
+      paused   = GlobalVariableCheck("BATMAN_PAUSED_" + login)   && GlobalVariableGet("BATMAN_PAUSED_" + login) > 0;
+      hardStop = GlobalVariableCheck("BATMAN_HARDSTOP_" + login) && GlobalVariableGet("BATMAN_HARDSTOP_" + login) > 0;
+      FolderCreate(InpFolder, FILE_COMMON);
+      FolderCreate(InpFolder + "\\live", FILE_COMMON);
+      EventSetTimer(2);
+     }
+   else
+     {
+      btPeakEq = initBal;
+      btFirstTime = TimeCurrent();
+     }
+
+   StartDay();
+   Log("Started on " + _Symbol + " " + EnumToString(sigTF) + (isTester ? " [TESTER]" : " [LIVE]") +
+       ", initial balance " + DoubleToString(initBal, 2) + (paused ? ", PAUSED" : ""));
+   if(!isTester) WriteStatus(false);
+   return INIT_SUCCEEDED;
+  }
+
+void OnDeinit(const int reason)
+  {
+   EventKillTimer();
+   if(isTester) WriteBacktest();
+   else
+     {
+      Log("Stopped (reason " + (string)reason + ")");
+      WriteStatus(true);
+     }
+   IndicatorRelease(hFast); IndicatorRelease(hSlow); IndicatorRelease(hATR);
+  }
+
+//+------------------------------------------------------------------+
+//| Guards                                                           |
+//+------------------------------------------------------------------+
+void CheckGuards()
+  {
+   if(DayKeyOf(TimeCurrent()) != dayKey) StartDay();
+
+   double eq = AccountInfoDouble(ACCOUNT_EQUITY);
+   double dayLoss = dayStartBal - eq;
+
+   if(isTester)
+     {
+      // Firm rule tracking for the report
+      double dayPct = dayLoss / initBal * 100.0;
+      if(dayPct > btWorstDayPct) btWorstDayPct = dayPct;
+      if(eq > btPeakEq) btPeakEq = eq;
+      double dd = (btPeakEq - eq) / initBal * 100.0;
+      if(dd > btMaxDDPct) btMaxDDPct = dd;
+      string dayTag = "\"max_daily_loss\",\"date\":\"" + (string)dayKey + "\"";
+      if(dayPct >= InpFirmDailyPct && StringFind(btBreaches, dayTag) < 0)
+         btBreaches += (btBreaches == "" ? "" : ",") + "{\"rule\":" + dayTag + ",\"value\":" + DoubleToString(dayPct, 2) + "}";
+      if((initBal - eq) / initBal * 100.0 >= InpFirmMaxPct && StringFind(btBreaches, "max_total_loss") < 0)
+         btBreaches += (btBreaches == "" ? "" : ",") + "{\"rule\":\"max_total_loss\",\"date\":\"" + (string)dayKey + "\",\"value\":" + DoubleToString((initBal - eq) / initBal * 100.0, 2) + "}";
+      if((AccountInfoDouble(ACCOUNT_BALANCE) - initBal) / initBal * 100.0 >= InpFirmTargetPct) btTargetHit = true;
+     }
+
+   if(!hardStop && eq <= initBal * (1.0 - InpMaxStopPct / 100.0))
+     {
+      hardStop = true;
+      blockReason = "Max drawdown stop reached (" + DoubleToString(InpMaxStopPct, 1) + "%)";
+      Log(blockReason + " - closing everything, EA stopped");
+      CloseAll("max drawdown");
+      if(!isTester) GlobalVariableSet("BATMAN_HARDSTOP_" + (string)AccountInfoInteger(ACCOUNT_LOGIN), 1);
+     }
+   else if(!dayBlocked && dayLoss >= initBal * InpDailyStopPct / 100.0)
+     {
+      dayBlocked = true;
+      blockReason = "Daily stop reached (" + DoubleToString(InpDailyStopPct, 1) + "%)";
+      Log(blockReason + " - closing everything until tomorrow");
+      CloseAll("daily stop");
+     }
+
+   MqlDateTime t; TimeToStruct(TimeCurrent(), t);
+   if(t.day_of_week == 5 && t.hour >= InpFridayCloseHour && CountMyPositions() > 0)
+      CloseAll("friday close");
+  }
+
+string EntryBlock()
+  {
+   MqlDateTime t; TimeToStruct(TimeCurrent(), t);
+   if(hardStop)   return "Max drawdown stop";
+   if(paused)     return "Paused from portal";
+   if(dayBlocked) return "Daily stop";
+   if(tradesToday >= InpMaxTradesDay) return "Max trades for today";
+   if(t.day_of_week == 0 || t.day_of_week == 6) return "Weekend";
+   if(t.day_of_week == 5 && t.hour >= InpFridayCloseHour) return "Friday close";
+   if(t.hour < InpStartHour || t.hour >= InpEndHour) return "Outside session";
+   return "";
+  }
+
+//+------------------------------------------------------------------+
+//| Main loop                                                        |
+//+------------------------------------------------------------------+
+void OnTick()
+  {
+   CheckGuards();
+
+   datetime bar = iTime(_Symbol, sigTF, 0);
+   if(bar == 0 || bar == lastBar) return;
+   lastBar = bar;
+
+   if(isTester)
+     {
+      int n = ArraySize(btEquity);
+      ArrayResize(btEquity, n + 1, 20000);
+      double eq = AccountInfoDouble(ACCOUNT_EQUITY);
+      btEquity[n] = Iso(TimeCurrent()) + "," + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) + "," +
+                    DoubleToString(eq, 2) + "," + DoubleToString(btPeakEq > 0 ? (btPeakEq - eq) / btPeakEq * 100.0 : 0, 2);
+     }
+
+   double f[], s[], a[];
+   ArraySetAsSeries(f, true); ArraySetAsSeries(s, true); ArraySetAsSeries(a, true);
+   if(CopyBuffer(hFast, 0, 1, 2, f) < 2 || CopyBuffer(hSlow, 0, 1, 2, s) < 2 || CopyBuffer(hATR, 0, 1, 1, a) < 1) return;
+
+   bool crossUp   = f[1] <= s[1] && f[0] > s[0];
+   bool crossDown = f[1] >= s[1] && f[0] < s[0];
+   if(!crossUp && !crossDown) return;
+
+   lastSignal = (crossUp ? "BUY" : "SELL") + string(" @ ") + TimeToString(bar, TIME_DATE | TIME_MINUTES);
+   string block = EntryBlock();
+   if(block != "") { Log("Signal " + (crossUp ? "BUY" : "SELL") + " skipped: " + block); blockReason = block; return; }
+   if(CountMyPositions() > 0) { Log("Signal skipped: position already open"); return; }
+
+   double dist = a[0] * InpSLATRMult;
+   double stopsLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
+   if(dist < stopsLevel * 1.2) dist = stopsLevel * 1.2;
+
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   double perLot = LossPerLot(dist);
+   if(perLot <= 0) { Log("Cannot compute tick value - trade skipped"); return; }
+
+   double lots = InpUseFixedLot ? InpFixedLot : bal * InpRiskPct / 100.0 / perLot;
+   lots = NormalizeLot(lots);
+   if(lots <= 0) { Log("Lot too small for this risk - trade skipped"); return; }
+
+   double riskMoney = perLot * lots;
+   if(riskMoney > bal * InpMaxRiskPct / 100.0)
+     { Log("Trade skipped: stop would risk " + DoubleToString(riskMoney / bal * 100.0, 2) + "% (> max " + DoubleToString(InpMaxRiskPct, 2) + "%)"); return; }
+
+   double eq = AccountInfoDouble(ACCOUNT_EQUITY);
+   double roomToday = initBal * InpDailyStopPct / 100.0 - (dayStartBal - eq);
+   if(riskMoney > roomToday)
+     { Log("Trade skipped: not enough daily loss room left"); return; }
+
+   bool ok;
+   string why = "EMA" + (string)InpFastEMA + "/" + (string)InpSlowEMA + " cross " + (crossUp ? "up" : "down");
+   if(crossUp)
+     {
+      double p = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+      ok = trade.Buy(lots, _Symbol, p, NormalizeDouble(p - dist, _Digits), NormalizeDouble(p + dist * InpRR, _Digits), why);
+     }
+   else
+     {
+      double p = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      ok = trade.Sell(lots, _Symbol, p, NormalizeDouble(p + dist, _Digits), NormalizeDouble(p - dist * InpRR, _Digits), why);
+     }
+   if(ok && (trade.ResultRetcode() == TRADE_RETCODE_DONE || trade.ResultRetcode() == TRADE_RETCODE_PLACED))
+     {
+      blockReason = "";
+      Log((crossUp ? "BUY " : "SELL ") + DoubleToString(lots, 2) + " lot, risk " + DoubleToString(riskMoney, 2));
+     }
+   else Log("Order failed, retcode " + (string)trade.ResultRetcode() + " " + trade.ResultRetcodeDescription());
+  }
+
+//+------------------------------------------------------------------+
+//| Record closed trades                                             |
+//+------------------------------------------------------------------+
+void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &req, const MqlTradeResult &res)
+  {
+   if(trans.type != TRADE_TRANSACTION_DEAL_ADD) return;
+   if(!HistoryDealSelect(trans.deal)) return;
+   if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != InpMagic) return;
+
+   long entry = HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
+   if(entry == DEAL_ENTRY_IN) { tradesToday++; return; }
+   if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY) return;
+
+   ulong outDeal = trans.deal;
+   long  posId   = HistoryDealGetInteger(outDeal, DEAL_POSITION_ID);
+   double exitPrice = HistoryDealGetDouble(outDeal, DEAL_PRICE);
+   datetime exitTime = (datetime)HistoryDealGetInteger(outDeal, DEAL_TIME);
+   double vol = HistoryDealGetDouble(outDeal, DEAL_VOLUME);
+   double pnl = HistoryDealGetDouble(outDeal, DEAL_PROFIT) + HistoryDealGetDouble(outDeal, DEAL_SWAP) + HistoryDealGetDouble(outDeal, DEAL_COMMISSION);
+   long reason = HistoryDealGetInteger(outDeal, DEAL_REASON);
+   string sym = HistoryDealGetString(outDeal, DEAL_SYMBOL);
+
+   // Find the entry deal of this position
+   double entryPrice = 0, sl = 0, tp = 0;
+   datetime entryTime = 0;
+   string side = (HistoryDealGetInteger(outDeal, DEAL_TYPE) == DEAL_TYPE_SELL) ? "long" : "short";
+   string entryReason = "";
+   if(HistorySelectByPosition(posId))
+     {
+      for(int i = 0; i < HistoryDealsTotal(); i++)
+        {
+         ulong d = HistoryDealGetTicket(i);
+         if(HistoryDealGetInteger(d, DEAL_ENTRY) != DEAL_ENTRY_IN) continue;
+         entryPrice = HistoryDealGetDouble(d, DEAL_PRICE);
+         entryTime  = (datetime)HistoryDealGetInteger(d, DEAL_TIME);
+         sl = HistoryDealGetDouble(d, DEAL_SL);
+         tp = HistoryDealGetDouble(d, DEAL_TP);
+         entryReason = HistoryDealGetString(d, DEAL_COMMENT);
+         break;
+        }
+     }
+   // Fees on the entry deal are counted in commission of the entry; add them
+   if(HistorySelectByPosition(posId))
+      for(int i = 0; i < HistoryDealsTotal(); i++)
+        {
+         ulong d = HistoryDealGetTicket(i);
+         if(HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_IN) pnl += HistoryDealGetDouble(d, DEAL_COMMISSION);
+        }
+
+   string exitReason = "signal";
+   if(reason == DEAL_REASON_SL) exitReason = "sl";
+   else if(reason == DEAL_REASON_TP) exitReason = "tp";
+   else if(reason == DEAL_REASON_SO) exitReason = "stopout";
+   else if(reason == DEAL_REASON_CLIENT || reason == DEAL_REASON_MOBILE || reason == DEAL_REASON_WEB) exitReason = "manual";
+   else if(reason == DEAL_REASON_EXPERT) exitReason = "rule";
+
+   double risk = (sl > 0 && entryPrice > 0) ? LossPerLot(MathAbs(entryPrice - sl)) * vol : 0;
+   double r = risk > 0 ? pnl / risk : 0;
+   StringReplace(entryReason, ",", " ");
+
+   btTradeId++;
+   string row = (string)btTradeId + "," + sym + "," + side + "," + Iso(entryTime) + "," + Iso(exitTime) + "," +
+                DoubleToString(entryPrice, _Digits) + "," + DoubleToString(exitPrice, _Digits) + "," +
+                DoubleToString(vol, 2) + "," + DoubleToString(sl, _Digits) + "," + DoubleToString(tp, _Digits) + "," +
+                DoubleToString(pnl, 2) + "," + DoubleToString(r, 2) + "," + exitReason + "," + entryReason;
+
+   if(isTester)
+     {
+      int n = ArraySize(btTrades);
+      ArrayResize(btTrades, n + 1);
+      btTrades[n] = row;
+     }
+   else
+     {
+      AppendLine(LivePath("trades.csv"),
+                 "trade_id,symbol,side,entry_time,exit_time,entry_price,exit_price,volume,stop_loss,take_profit,pnl,r_multiple,exit_reason,entry_reason",
+                 row);
+      Log("Trade closed: " + side + " " + DoubleToString(pnl, 2) + " (" + exitReason + ")");
+     }
+  }
+
+//+------------------------------------------------------------------+
+//| Live: timer, commands, status                                    |
+//+------------------------------------------------------------------+
+void OnTimer()
+  {
+   CheckGuards();
+   ReadCommand();
+   if(TimeCurrent() - lastEquityWrite >= 60)
+     {
+      lastEquityWrite = TimeCurrent();
+      AppendLine(LivePath("equity.csv"), "time,balance,equity,drawdown_pct",
+                 Iso(TimeCurrent()) + "," + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) + "," +
+                 DoubleToString(AccountInfoDouble(ACCOUNT_EQUITY), 2) + "," +
+                 DoubleToString(MathMax(0, (initBal - AccountInfoDouble(ACCOUNT_EQUITY)) / initBal * 100.0), 2));
+     }
+   WriteStatus(false);
+  }
+
+void ReadCommand()
+  {
+   string path = LivePath("command.txt");
+   if(!FileIsExist(path, FILE_COMMON)) return;
+   int h = FileOpen(path, FILE_READ | FILE_TXT | FILE_ANSI | FILE_COMMON);
+   if(h == INVALID_HANDLE) return;
+   string cmd = FileReadString(h);
+   FileClose(h);
+   FileDelete(path, FILE_COMMON);
+   StringTrimLeft(cmd); StringTrimRight(cmd); StringToUpper(cmd);
+   string gvPaused = "BATMAN_PAUSED_" + (string)AccountInfoInteger(ACCOUNT_LOGIN);
+
+   if(cmd == "PAUSE")        { paused = true;  GlobalVariableSet(gvPaused, 1); Log("Paused from portal"); }
+   else if(cmd == "RESUME")  { paused = false; GlobalVariableSet(gvPaused, 0); Log("Resumed from portal"); }
+   else if(cmd == "CLOSEALL"){ paused = true;  GlobalVariableSet(gvPaused, 1); CloseAll("portal"); Log("Close all + pause from portal"); }
+   else if(cmd == "RESETSTOP")
+     {
+      hardStop = false;
+      GlobalVariableSet("BATMAN_HARDSTOP_" + (string)AccountInfoInteger(ACCOUNT_LOGIN), 0);
+      Log("Max drawdown stop reset from portal");
+     }
+   else if(cmd != "") Log("Unknown command: " + cmd);
+  }
+
+void WriteStatus(const bool stopping)
+  {
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
+   string state = stopping ? "stopped" : (hardStop ? "hardstop" : (paused ? "paused" : (dayBlocked ? "daystop" : "running")));
+   bool algoOn = (bool)TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && (bool)MQLInfoInteger(MQL_TRADE_ALLOWED);
+
+   string pos = "";
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      pos += (pos == "" ? "" : ",") + "{\"ticket\":" + (string)t +
+             ",\"symbol\":\"" + PositionGetString(POSITION_SYMBOL) + "\"" +
+             ",\"side\":\"" + (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? "long" : "short") + "\"" +
+             ",\"volume\":" + DoubleToString(PositionGetDouble(POSITION_VOLUME), 2) +
+             ",\"open_price\":" + DoubleToString(PositionGetDouble(POSITION_PRICE_OPEN), _Digits) +
+             ",\"sl\":" + DoubleToString(PositionGetDouble(POSITION_SL), _Digits) +
+             ",\"tp\":" + DoubleToString(PositionGetDouble(POSITION_TP), _Digits) +
+             ",\"profit\":" + DoubleToString(PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP), 2) +
+             ",\"open_time\":\"" + Iso((datetime)PositionGetInteger(POSITION_TIME)) + "\"}";
+     }
+
+   string logs = "";
+   for(int i = 0; i < ArraySize(logLines); i++) logs += (i == 0 ? "" : ",") + "\"" + JsonEsc(logLines[i]) + "\"";
+
+   string js = "{";
+   js += "\"updated\":\"" + Iso(TimeCurrent()) + "\",";
+   js += "\"updated_local_unix\":" + (string)(long)TimeLocal() + ",";
+   js += "\"gmt_unix\":" + (string)(long)TimeGMT() + ",";
+   js += "\"state\":\"" + state + "\",";
+   js += "\"algo_trading_on\":" + (algoOn ? "true" : "false") + ",";
+   js += "\"block_reason\":\"" + JsonEsc(blockReason) + "\",";
+   js += "\"last_signal\":\"" + JsonEsc(lastSignal) + "\",";
+   js += "\"account\":{\"login\":" + (string)AccountInfoInteger(ACCOUNT_LOGIN) +
+         ",\"server\":\"" + JsonEsc(AccountInfoString(ACCOUNT_SERVER)) + "\"" +
+         ",\"currency\":\"" + AccountInfoString(ACCOUNT_CURRENCY) + "\"" +
+         ",\"balance\":" + DoubleToString(bal, 2) + ",\"equity\":" + DoubleToString(eq, 2) +
+         ",\"initial_balance\":" + DoubleToString(initBal, 2) + ",\"day_start_balance\":" + DoubleToString(dayStartBal, 2) + "},";
+   js += "\"symbol\":\"" + _Symbol + "\",\"timeframe\":\"" + EnumToString(sigTF) + "\",";
+   js += "\"trades_today\":" + (string)tradesToday + ",";
+   js += "\"limits\":{\"max_trades_day\":" + (string)InpMaxTradesDay +
+         ",\"ea_daily_stop_pct\":" + DoubleToString(InpDailyStopPct, 2) +
+         ",\"ea_max_stop_pct\":" + DoubleToString(InpMaxStopPct, 2) +
+         ",\"firm_daily_pct\":" + DoubleToString(InpFirmDailyPct, 2) +
+         ",\"firm_max_pct\":" + DoubleToString(InpFirmMaxPct, 2) +
+         ",\"firm_target_pct\":" + DoubleToString(InpFirmTargetPct, 2) +
+         ",\"session\":\"" + (string)InpStartHour + ":00-" + (string)InpEndHour + ":00\"" +
+         ",\"lot_mode\":\"" + (InpUseFixedLot ? "fixed " + DoubleToString(InpFixedLot, 2) : "risk " + DoubleToString(InpRiskPct, 2) + "%") + "\"},";
+   js += "\"positions\":[" + pos + "],";
+   js += "\"log\":[" + logs + "]";
+   js += "}";
+   WriteText(LivePath("status.json"), js);
+  }
+
+//+------------------------------------------------------------------+
+//| Tester: write results/<run_id>/ (docs/DATA_FORMATS.md)           |
+//+------------------------------------------------------------------+
+string TfName(ENUM_TIMEFRAMES tf)
+  {
+   string n = EnumToString(tf);
+   StringReplace(n, "PERIOD_", "");
+   return n;
+  }
+
+void WriteBacktest()
+  {
+   datetime endT = TimeCurrent();
+   string from = TimeToString(btFirstTime, TIME_DATE); StringReplace(from, ".", "-");
+   string to   = TimeToString(endT, TIME_DATE);        StringReplace(to, ".", "-");
+   string runId = from + "_to_" + to + "_" + TfName(sigTF) + "_ema" + (string)InpFastEMA + "-" + (string)InpSlowEMA + "_" + _Symbol + "_" + (string)(GetTickCount() % 100000);
+   string dir = InpFolder + "\\results\\" + runId;
+   FolderCreate(InpFolder, FILE_COMMON);
+   FolderCreate(InpFolder + "\\results", FILE_COMMON);
+   FolderCreate(dir, FILE_COMMON);
+
+   // trades.csv
+   string t = "trade_id,symbol,side,entry_time,exit_time,entry_price,exit_price,volume,stop_loss,take_profit,pnl,r_multiple,exit_reason,entry_reason\n";
+   double gross_win = 0, gross_loss = 0, sumR = 0; int wins = 0, n = ArraySize(btTrades);
+   for(int i = 0; i < n; i++)
+     {
+      t += btTrades[i] + "\n";
+      string parts[]; StringSplit(btTrades[i], ',', parts);
+      if(ArraySize(parts) >= 12)
+        {
+         double p = StringToDouble(parts[10]);
+         sumR += StringToDouble(parts[11]);
+         if(p > 0) { wins++; gross_win += p; } else gross_loss += -p;
+        }
+     }
+   WriteText(dir + "\\trades.csv", t);
+
+   // equity.csv
+   WriteLines(dir + "\\equity.csv", "time,balance,equity,drawdown_pct", btEquity);
+
+   double net = AccountInfoDouble(ACCOUNT_BALANCE) - initBal;
+   double pf  = gross_loss > 0 ? gross_win / gross_loss : (gross_win > 0 ? 999 : 0);
+   bool passed = (btBreaches == "");
+
+   string js = "{";
+   js += "\"run_id\":\"" + runId + "\",";
+   js += "\"created_at\":\"" + Iso(TimeLocal()) + "\",";
+   js += "\"source\":\"mt5-strategy-tester\",";
+   js += "\"timeframe\":\"" + TfName(sigTF) + "\",";
+   js += "\"tag\":\"" + JsonEsc(InpRunTag) + "\",";
+   js += "\"server\":\"" + JsonEsc(AccountInfoString(ACCOUNT_SERVER)) + "\",";
+   js += "\"strategy\":{\"name\":\"ema-cross\",\"version\":\"1.0\",\"params\":{\"timeframe\":\"" + EnumToString(sigTF) +
+         "\",\"fast_ema\":" + (string)InpFastEMA + ",\"slow_ema\":" + (string)InpSlowEMA +
+         ",\"atr_period\":" + (string)InpATRPeriod + ",\"sl_atr_mult\":" + DoubleToString(InpSLATRMult, 2) +
+         ",\"rr\":" + DoubleToString(InpRR, 2) + ",\"session\":\"" + (string)InpStartHour + "-" + (string)InpEndHour + "\"}},";
+   js += "\"symbols\":[\"" + _Symbol + "\"],";
+   js += "\"period\":{\"from\":\"" + from + "\",\"to\":\"" + to + "\"},";
+   js += "\"initial_balance\":" + DoubleToString(initBal, 2) + ",";
+   js += "\"prop_rules\":{\"max_trades_per_day\":" + (string)InpMaxTradesDay +
+         ",\"lot_mode\":\"" + (InpUseFixedLot ? "fixed" : "risk") + "\",\"lot_size\":{\"" + _Symbol + "\":" + DoubleToString(InpFixedLot, 2) + "}" +
+         ",\"max_daily_loss_pct\":" + DoubleToString(InpFirmDailyPct, 2) + ",\"max_drawdown_pct\":" + DoubleToString(InpFirmMaxPct, 2) +
+         ",\"profit_target_pct\":" + DoubleToString(InpFirmTargetPct, 2) + "},";
+   js += "\"metrics\":{\"net_profit\":" + DoubleToString(net, 2) +
+         ",\"net_profit_pct\":" + DoubleToString(net / initBal * 100.0, 2) +
+         ",\"trades\":" + (string)n +
+         ",\"win_rate\":" + DoubleToString(n > 0 ? (double)wins / n * 100.0 : 0, 2) +
+         ",\"profit_factor\":" + DoubleToString(pf, 2) +
+         ",\"avg_r\":" + DoubleToString(n > 0 ? sumR / n : 0, 2) +
+         ",\"max_drawdown_pct\":" + DoubleToString(btMaxDDPct, 2) +
+         ",\"worst_day_pct\":" + DoubleToString(btWorstDayPct, 2) +
+         ",\"avg_trades_per_day\":" + DoubleToString(btDays > 0 ? (double)n / btDays : 0, 2) + "},";
+   js += "\"prop_check\":{\"passed\":" + (passed ? "true" : "false") + ",\"breaches\":[" + btBreaches + "],\"profit_target_reached\":" + (btTargetHit ? "true" : "false") + "}";
+   js += "}";
+   WriteText(dir + "\\run.json", js);
+   Print("[BATMAN] Backtest results written to Common\\Files\\", dir);
+  }
+//+------------------------------------------------------------------+

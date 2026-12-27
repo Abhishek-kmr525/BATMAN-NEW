@@ -1,9 +1,66 @@
-# portal/ — dashboard and analytics (planned)
+# portal/ — BATMAN dashboard
 
-Web interface that reads backtest results (`docs/DATA_FORMATS.md`) and shows:
-- runs list, equity and drawdown charts, key metrics,
-- prop-rule pass/fail view,
-- per-symbol and time-of-day analytics, run comparison, trade table.
+Local web portal for the BatmanGold EA. Runs on the same Mac/PC as MetaTrader 5.
 
-Phase 1 of the portal is a static web app (works locally and on GitHub Pages).
-See `docs/ARCHITECTURE.md` §2.5 and `docs/ROADMAP.md` Phase 4.
+- **Vault login** – 4-digit passcode on a safe-style keypad. First visit asks you to set it.
+- **Dashboard** – live account and the latest backtest side by side (KPIs, daily-loss and drawdown meters, equity curves, recent trades).
+- **Live Algo** – EA state, Algo Trading check, open positions, EA log, closed trades, and Pause / Resume / Close all buttons.
+- **Backtest** – every MT5 Strategy Tester run of the EA, with metrics, prop-rule pass/fail, equity curve and trade list.
+
+Live and backtest data are kept separate: the EA on a chart writes to `live/`, each tester run writes its own `results/<run_id>/` folder.
+
+## How it works
+
+```
+MT5 chart  ── BatmanGold EA ──► Common/Files/batman/live/      (status.json, equity.csv, trades.csv)
+MT5 Strategy Tester ──────────► Common/Files/batman/results/<run_id>/  (run.json, trades.csv, equity.csv)
+portal (this folder) ── reads those files, writes live/command.txt for Pause/Resume/Close all
+```
+
+The Python `MetaTrader5` package is Windows-only, so on macOS the EA itself writes the data. File formats follow `docs/DATA_FORMATS.md`.
+
+## Start
+
+macOS: double-click `portal/start.command` (first run installs Flask into `portal/.venv`).
+Or manually:
+
+```bash
+cd portal
+python3 -m venv .venv && ./.venv/bin/pip install -r requirements.txt
+./.venv/bin/python server.py
+```
+
+Open <http://127.0.0.1:8050>.
+
+The MT5 data folder is detected automatically. If the portal says "EA not found", set it yourself:
+
+```bash
+BATMAN_DATA_DIR="/path/to/MetaQuotes/Terminal/Common/Files/batman" ./.venv/bin/python server.py
+```
+
+## Backtests
+
+Every backtest runs in MT5's own Strategy Tester on MT5's own history (the broker you are logged in to). There are two ways to start one, and both end up on the **Backtest** page by themselves: the run list refreshes every 3 s, and a new run is selected automatically.
+
+**From the portal:** Backtest → **New backtest**
+1. Symbol (default `XAUUSD`; use your broker's exact name, e.g. with a suffix).
+2. One or more timeframes (M1 … D1). Each one becomes its own run, and they run one after another.
+3. From / To dates (default: the last year up to today), model (default *Every tick based on real ticks*; *1-minute OHLC* is much faster), deposit and leverage.
+4. **Run backtest**. The job list shows queued / running / done / failed and the elapsed time. When a run is done, *view result →* opens it.
+
+The portal writes a tester `.ini` and starts `terminal64.exe /config:<ini>` (through MT5's wine on macOS), with `ShutdownTerminal=1`. MT5 allows only one copy at a time, so **MT5 must be closed** for a portal run. Either close it yourself, or tick **Close MT5 during the run and reopen it after**. A live EA on a chart stops while MT5 is closed.
+
+**From MT5:** View → Strategy Tester → Expert *BatmanGold*, any symbol / timeframe / dates → Start. Nothing else is needed.
+
+The EA's signal timeframe defaults to *Current*, so it follows the chart or tester timeframe. Each `run.json` records `timeframe`, the date range, the server and, for portal runs, a `tag` that links it to the job.
+
+The tester syncs history with the broker before each run. If MT5 cannot log in (expired demo or wrong password), it waits about 8 minutes and then tests on the history already on this Mac, which may stop months before today. Log in to a working account to test right up to today.
+
+Settings (env vars): `BATMAN_MT5_DIR` (folder with `terminal64.exe`), `BATMAN_WINE`, `BATMAN_WINEPREFIX`. On macOS the defaults match the official MetaTrader 5 app.
+
+## Passcode
+
+- Stored only as a salted PBKDF2 hash in `portal/.passcode.json` (git-ignored).
+- 5 wrong tries → locked for 60 s, doubling each time.
+- Forgot it? Stop the server, delete `portal/.passcode.json`, start again and set a new one.
+- The server listens on `127.0.0.1` only, so other devices on the network cannot open it.
