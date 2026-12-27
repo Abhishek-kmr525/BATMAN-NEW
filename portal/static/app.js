@@ -117,7 +117,7 @@ $('#lockBtn').addEventListener('click', async () => { await api('/api/auth/logou
 // ------------------------------------------------------------ routing
 let view = 'dashboard';
 function go(v) {
-  view = ['dashboard', 'live', 'backtest'].includes(v) ? v : 'dashboard';
+  view = ['dashboard', 'live', 'strategies', 'backtest'].includes(v) ? v : 'dashboard';
   $$('.view').forEach((el) => el.classList.toggle('hidden', el.id !== 'view-' + view));
   $$('nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === view));
   refresh();
@@ -220,7 +220,7 @@ async function renderDashboard() {
     const t = $('#dBtState'); t.textContent = pc.passed ? 'Rules passed' : 'Rule breach'; t.className = 'tag ' + (pc.passed ? 'green' : 'red');
     $('#dBtKpis').innerHTML = kpi('Net P&L', signed(m.net_profit), cls(m.net_profit)) + kpi('Return', signed(m.net_profit_pct, '%'), cls(m.net_profit_pct)) +
       kpi('Trades', m.trades ?? '—') + kpi('Win rate', (m.win_rate ?? 0) + '%') + kpi('Profit factor', m.profit_factor ?? '—') + kpi('Max DD', (m.max_drawdown_pct ?? 0) + '%', 'neg');
-    $('#dBtMeta').innerHTML = `<b>${esc((b.symbols || []).join(', '))}</b> · ${esc(b.period?.from)} → ${esc(b.period?.to)} · ${esc(b.strategy?.name)} · ` +
+    $('#dBtMeta').innerHTML = `<b>${esc((b.symbols || []).join(', '))}</b> · ${esc(b.period?.from)} → ${esc(b.period?.to)} · ${esc(stratName(b))} · ` +
       `target ${pc.profit_target_reached ? '<span class="pos">reached</span>' : 'not reached'} · <a href="#backtest" style="color:var(--violet)">all ${o.backtest_count} runs →</a>`;
     const d = await api('/api/backtests/' + encodeURIComponent(b._id));
     lineChart('cBtEq', d.body.equity, '#a78bfa', 'eBtEq');
@@ -266,7 +266,8 @@ async function renderLive() {
     if (atBottom) con.scrollTop = con.scrollHeight;
   } else {
     $('#liveLine').innerHTML = 'EA not found. Attach <b>BatmanGold</b> to the XAUUSD chart in MT5 and turn on Algo Trading.';
-    $('#checks').innerHTML = `<li class="bad">No data from EA</li><li>${esc(live.data_dir || 'MT5 data folder not found')}</li>`;
+    $('#checks').innerHTML = `<li class="bad">No data from EA</li>` + (live.data_dir
+      ? `<li title="${esc(live.data_dir)}">Looking in …/${esc(live.data_dir.split(/[\\/]/).slice(-3).join('/'))}</li>` : '<li class="bad">MT5 data folder not found</li>');
     $('#liveKpis').innerHTML = ''; $('#posTable').innerHTML = '<tr><td class="none">—</td></tr>'; $('#console').textContent = '';
   }
   const S = tr.body.stats;
@@ -275,6 +276,8 @@ async function renderLive() {
 }
 
 let selectedRun = null, runsCache = [], knownRuns = null;
+// a run started from a saved strategy carries its name and version; others only the EA's own name
+const stratName = (x) => x.saved_strategy ? `${x.saved_strategy.name} v${x.saved_strategy.version}` : x.strategy?.name;
 const runTf = (x) => x.timeframe || String(x.strategy?.params?.timeframe || '').replace('PERIOD_', '');
 async function renderBacktest() {
   renderJobs();
@@ -293,7 +296,7 @@ async function renderBacktest() {
     const m = x.metrics || {}, pc = x.prop_check || {};
     return `<div class="run ${x._id === selectedRun ? 'active' : ''}" data-id="${esc(x._id)}">
       <div class="t"><span><span class="tfb">${esc(runTf(x))}</span>${esc(x.period?.from)} → ${esc(x.period?.to)}</span><span class="${cls(m.net_profit)}">${signed(m.net_profit_pct, '%')}</span></div>
-      <div class="m">${esc((x.symbols || []).join(','))} · ${esc(x.strategy?.name)} · ${m.trades ?? 0} tr · ${pc.passed ? '✓ rules' : '✕ breach'}</div></div>`;
+      <div class="m">${esc((x.symbols || []).join(','))} · ${esc(stratName(x))} · ${m.trades ?? 0} tr · ${pc.passed ? '✓ rules' : '✕ breach'}</div></div>`;
   }).join('');
   await renderRun(selectedRun);
 }
@@ -320,6 +323,7 @@ async function renderRun(id) {
         ${rule(!breaches.some((b) => b.rule === 'max_daily_loss'), `Daily loss < ${pr.max_daily_loss_pct}%`)}
         ${rule(!breaches.some((b) => b.rule === 'max_total_loss'), `Total loss < ${pr.max_drawdown_pct}%`)}
         ${rule(!!pc.profit_target_reached, `Target ${pr.profit_target_pct ?? ''}%`)}
+        ${run.saved_strategy ? `<span class="tag amber">${esc(stratName(run))}</span>` : ''}
         <span class="tag">${esc(sp.timeframe || '')} · EMA ${esc(sp.fast_ema)}/${esc(sp.slow_ema)} · SL ${esc(sp.sl_atr_mult)}×ATR · RR ${esc(sp.rr)}</span>
       </div>
       ${breaches.length ? `<div class="bt-meta">Breaches: ${breaches.map((b) => `${esc(b.rule)} on ${esc(b.date)} (${b.value}%)`).join(' · ')}</div>` : ''}
@@ -340,12 +344,13 @@ async function initBtForm() {
   $('#fSymbol').value = d.symbol; $('#fFrom').value = d.from; $('#fTo').value = d.to; $('#fTo').max = d.to;
   $('#fModel').value = d.model; $('#fDeposit').value = d.deposit;
   $('#fLev').innerHTML = c.leverages.map((l) => `<option ${l === d.leverage ? 'selected' : ''}>${l}</option>`).join('');
-  $('#fTfs').innerHTML = c.timeframes.map((t) => `<label><input type="checkbox" value="${t}" ${d.timeframes.includes(t) ? 'checked' : ''}><span>${t}</span></label>`).join('');
+  $('#fTfs').innerHTML = tfChips(c.timeframes, d.timeframes);
 }
 const fmtSec = (s) => s == null ? '' : s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's';
 const MODEL_TXT = { real_ticks: 'real ticks', every_tick: 'every tick', ohlc_m1: '1-min OHLC', open_prices: 'open prices' };
 async function renderJobs() {
   await initBtForm();
+  await fillStrategySelect();
   const r = (await api('/api/tester/jobs')).body; if (!r) return;
   $('#mt5State').innerHTML = !testerCfg?.mt5_found ? '<span class="neg">MT5 not found</span>' : r.mt5_running ? 'MT5 is open' : 'MT5 closed · ready';
   $('#jobList').innerHTML = r.jobs.slice(0, 12).map((j) => {
@@ -353,7 +358,7 @@ async function renderJobs() {
     const right = j.status === 'done' && j.run_id ? `<a data-open="${esc(j.run_id)}">view result →</a>`
       : j.status === 'queued' ? `<a data-cancel="${esc(j.id)}">cancel</a>` : '';
     return `<div class="job"><span class="tf">${esc(j.timeframe)}</span>
-      <span>${esc(j.symbol)} · ${esc(j.from)} → ${esc(j.to)} · ${esc(MODEL_TXT[j.model] || j.model)} · $${Number(j.deposit).toLocaleString('en-US')}${j.note ? ' · <span class="sub">' + esc(j.note) + '</span>' : ''}</span>
+      <span>${j.strategy ? esc(`${j.strategy.name} v${j.strategy.version}`) + ' · ' : ''}${esc(j.symbol)} · ${esc(j.from)} → ${esc(j.to)} · ${esc(MODEL_TXT[j.model] || j.model)} · $${Number(j.deposit).toLocaleString('en-US')}${j.note ? ' · <span class="sub">' + esc(j.note) + '</span>' : ''}</span>
       <span class="sub">${fmtSec(j.elapsed)}</span><span><span class="tag ${tag}">${esc(j.status)}</span> ${right}</span>
       ${j.status === 'running' ? '<div class="bar"><i></i></div>' : ''}${j.error ? `<div class="err">${esc(j.error)}</div>` : ''}</div>`;
   }).join('');
@@ -367,7 +372,7 @@ $('#btForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const tfs = $$('#fTfs input:checked').map((i) => i.value);
   if (!tfs.length) return toast('Pick at least one timeframe');
-  const body = { symbol: $('#fSymbol').value.trim(), timeframes: tfs, from: $('#fFrom').value, to: $('#fTo').value,
+  const body = { strategy_id: $('#fStrategy').value, symbol: $('#fSymbol').value.trim(), timeframes: tfs, from: $('#fFrom').value, to: $('#fTo').value,
     model: $('#fModel').value, deposit: Number($('#fDeposit').value), leverage: $('#fLev').value, close_mt5: $('#fClose').checked };
   $('#runBtn').disabled = true;
   try {
@@ -376,6 +381,114 @@ $('#btForm').addEventListener('submit', async (e) => {
     renderJobs();
   } finally { $('#runBtn').disabled = false; }
 });
+
+// ------------------------------------------------------------ strategies
+const strat = { list: [], fields: [], timeframes: [], editing: null, html: '' };
+
+async function loadStrategies() {
+  const r = await api('/api/strategies');
+  if (r.ok) { strat.list = r.body.strategies; strat.fields = r.body.fields; strat.timeframes = r.body.timeframes; }
+  return r.ok;
+}
+
+async function renderStrategies() {
+  if (!await loadStrategies()) { $('#stList').innerHTML = '<div class="panel neg">Could not read the saved strategies. Check portal/store/strategies.json.</div>'; strat.html = ''; return; }
+  const html = strat.list.map((s) => {
+    const p = s.params, r = s.last_run, m = r?.metrics || {};
+    const lot = p.use_fixed_lot ? `${p.fixed_lot} lot` : `${p.risk_pct}% risk`;
+    return `<div class="panel st-card">
+      <div class="panel-h"><h2>${esc(s.name)}</h2><span class="tag">v${s.version}</span></div>
+      ${s.description ? `<p class="st-desc">${esc(s.description)}</p>` : ''}
+      <div class="rules"><span class="tag">${esc(s.symbol)}</span>${s.timeframes.map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</div>
+      <div class="bt-meta">EMA <b>${p.fast_ema}/${p.slow_ema}</b> · stop <b>${p.sl_atr_mult}×ATR</b> · target <b>${p.rr}R</b> · <b>${lot}</b><br>
+        max <b>${p.max_trades_day}</b> trades a day · <b>${p.start_hour}:00–${p.end_hour}:00</b> · daily stop <b>${p.daily_stop_pct}%</b></div>
+      <div class="st-result">${r ? `Last backtest (${esc(runTf(r))}, v${r.saved_strategy.version}): <b class="${cls(m.net_profit)}">${signed(m.net_profit_pct, '%')}</b> · ${m.trades ?? 0} trades · ${r.prop_check?.passed ? '✓ rules' : '✕ breach'}
+        · <a data-act="result" data-run="${esc(r._id)}" href="#backtest">view →</a> <span class="sub">${s.run_count} in total</span>` : '<span class="sub">Not tested yet</span>'}</div>
+      <div class="st-actions" data-id="${esc(s.id)}">
+        <button class="btn go small" data-act="test">▶ Start backtest</button><button class="btn small" data-act="edit">Edit</button>
+        <button class="btn small" data-act="copy">Duplicate</button><button class="btn danger small" data-act="delete">Delete</button></div></div>`;
+  }).join('') || '<div class="panel empty-big">No strategies yet. Press New strategy to add one.</div>';
+  if (html !== strat.html) { $('#stList').innerHTML = html; strat.html = html; }   // polling must not steal focus
+}
+
+const tfChips = (all, on) => all.map((t) => `<label><input type="checkbox" value="${t}" ${on.includes(t) ? 'checked' : ''}><span>${t}</span></label>`).join('');
+
+// Open the form. `id` null = new strategy, `src` = values to start from.
+function openStrategyForm(id, src) {
+  strat.editing = id;
+  $('#stTitle').textContent = id ? `Edit ${src.name}` : 'New strategy';
+  $('#stName').value = id ? src.name : src.name ? `${src.name} copy`.slice(0, 60) : '';
+  $('#stSymbol').value = src.symbol || 'XAUUSD'; $('#stDesc').value = src.description || '';
+  $('#stTfs').innerHTML = tfChips(strat.timeframes, src.timeframes || ['M15']);
+  const groups = [...new Set(strat.fields.map((f) => f.group))];
+  $('#stFields').innerHTML = groups.map((g) => `<h3 class="st-group">${esc(g)}</h3><div class="btform">` + strat.fields.filter((f) => f.group === g).map((f) => {
+    const v = src.params?.[f.key] ?? f.default;
+    return f.type === 'bool'
+      ? `<label class="check one" data-field="${f.key}"><input type="checkbox" id="p_${f.key}" ${v ? 'checked' : ''}> ${esc(f.label)}</label>`
+      : `<label data-field="${f.key}">${esc(f.label)}<input type="number" id="p_${f.key}" value="${v}" min="${f.min}" max="${f.max}" step="${f.type === 'int' ? 1 : 0.01}" required></label>`;
+  }).join('') + '</div>').join('');
+  $('#stErr').textContent = '';
+  syncStrategyFields();
+  $('#stForm').classList.remove('hidden'); $('#stForm').scrollIntoView({ block: 'start' }); $('#stName').focus();
+}
+
+// Hide settings that do not apply (e.g. risk % while a fixed lot is used). A hidden
+// field is disabled so the browser does not block saving on it; its value is still sent.
+function syncStrategyFields() {
+  strat.fields.filter((f) => f.show_if).forEach((f) => {
+    const on = $('#p_' + f.show_if[0]).checked === f.show_if[1];
+    document.querySelector(`[data-field="${f.key}"]`).classList.toggle('hidden', !on);
+    $('#p_' + f.key).disabled = !on;
+  });
+}
+function closeStrategyForm() { strat.editing = null; $('#stForm').classList.add('hidden'); }
+
+$('#stFields').addEventListener('change', syncStrategyFields);
+$('#stForm').addEventListener('input', () => { $('#stErr').textContent = ''; });
+$('#stNew').addEventListener('click', async () => { if (strat.fields.length || await loadStrategies()) openStrategyForm(null, {}); });
+$('#stCancel').addEventListener('click', closeStrategyForm);
+$('#stForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const params = Object.fromEntries(strat.fields.map((f) => {
+    const el = $('#p_' + f.key);
+    return [f.key, f.type === 'bool' ? el.checked : el.value === '' ? f.default : Number(el.value)];
+  }));
+  const body = { name: $('#stName').value, symbol: $('#stSymbol').value, description: $('#stDesc').value,
+    timeframes: $$('#stTfs input:checked').map((i) => i.value), params };
+  const id = strat.editing;
+  const r = await api('/api/strategies' + (id ? '/' + encodeURIComponent(id) : ''), { method: id ? 'PUT' : 'POST', body: JSON.stringify(body) });
+  if (!r.ok) { $('#stErr').textContent = r.body?.error || 'Could not save'; return; }
+  closeStrategyForm(); toast(`Saved ${r.body.strategy.name}`); renderStrategies();
+});
+$('#stList').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  if (b.dataset.act === 'result') { selectedRun = b.dataset.run; return; }          // the link itself opens the page
+  const s = strat.list.find((x) => x.id === b.parentElement.dataset.id); if (!s) return;
+  if (b.dataset.act === 'edit') openStrategyForm(s.id, s);
+  if (b.dataset.act === 'copy') openStrategyForm(null, s);
+  if (b.dataset.act === 'test') { await initBtForm(); await fillStrategySelect(s.id); location.hash = 'backtest'; }
+  if (b.dataset.act === 'delete' && confirm(`Delete the strategy "${s.name}"? Its backtest results stay.`)) {
+    const r = await api('/api/strategies/' + encodeURIComponent(s.id), { method: 'DELETE' });
+    if (strat.editing === s.id) closeStrategyForm();
+    toast(r.ok ? `Deleted ${s.name}` : r.body?.error || 'Could not delete'); renderStrategies();
+  }
+});
+
+// Strategy list in the New backtest form. Picking one fills in its symbol and timeframes.
+let selectHtml = '';
+async function fillStrategySelect(pick) {
+  await loadStrategies();
+  const el = $('#fStrategy'), was = pick || el.value, first = !selectHtml;
+  const html = strat.list.map((s) => `<option value="${esc(s.id)}">${esc(s.name)} (v${s.version})</option>`).join('') || '<option value="">EA default settings</option>';
+  if (html !== selectHtml) { el.innerHTML = selectHtml = html; if (strat.list.some((s) => s.id === was)) el.value = was; }
+  if (pick) el.value = pick;
+  if (pick || first || el.value !== was) applyStrategy();
+}
+function applyStrategy() {
+  const s = strat.list.find((x) => x.id === $('#fStrategy').value); if (!s) return;
+  $('#fSymbol').value = s.symbol; $$('#fTfs input').forEach((i) => { i.checked = s.timeframes.includes(i.value); });
+}
+$('#fStrategy').addEventListener('change', applyStrategy);
 
 // ------------------------------------------------------------ controls
 $$('.controls [data-cmd]').forEach((b) => b.addEventListener('click', async () => {
@@ -393,6 +506,7 @@ async function refresh() {
   try {
     if (view === 'dashboard') await renderDashboard();
     else if (view === 'live') await renderLive();
+    else if (view === 'strategies') await renderStrategies();
     else await renderBacktest();
   } catch (e) { if (e.message !== 'auth') console.error(e); }
 }

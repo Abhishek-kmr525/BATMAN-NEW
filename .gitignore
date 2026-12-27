@@ -30,3 +30,6 @@ Thumbs.db
 # Portal passcode hash and session key (local only)
 portal/.passcode.json
 portal/.venv/
+
+# Saved strategies (private to this computer)
+portal/store/

@@ -1,0 +1,218 @@
+"""
+Saved strategies for the BATMAN portal.
+
+A strategy is a named set of BatmanGold EA inputs (entry, exit, position size,
+guards, session) plus the symbol and timeframes it is meant for. This module
+owns the list of settings (FIELDS), validation, storage and the translation
+into MT5 tester inputs. It knows nothing about HTTP; server.py does that.
+
+Two JSON files are kept in the store folder (git-ignored, never published):
+    strategies.json   the strategies as they are now
+    runs.json         backtest tag -> the exact strategy version that was run,
+                      so old results stay correct after an edit or delete
+"""
+
+import json
+import math
+import os
+import secrets
+import threading
+import time
+from pathlib import Path
+
+MAX_STRATEGIES = 200
+
+# One row per editable EA input. `input` is the name in BatmanGold.mq5 and the
+# defaults are the EA's own. `show_if` only affects the form: [other key, value].
+FIELDS = [
+    dict(key="fast_ema", input="InpFastEMA", group="Entry", label="Fast EMA", type="int", default=20, min=2, max=500),
+    dict(key="slow_ema", input="InpSlowEMA", group="Entry", label="Slow EMA", type="int", default=50, min=3, max=1000),
+    dict(key="atr_period", input="InpATRPeriod", group="Exit", label="ATR period", type="int", default=14, min=2, max=200),
+    dict(key="sl_atr_mult", input="InpSLATRMult", group="Exit", label="Stop-loss (× ATR)", type="float", default=1.5, min=0.1, max=20),
+    dict(key="rr", input="InpRR", group="Exit", label="Take-profit (× stop)", type="float", default=2.0, min=0.1, max=20),
+    dict(key="use_fixed_lot", input="InpUseFixedLot", group="Position size", label="Fixed lot size", type="bool", default=True),
+    dict(key="fixed_lot", input="InpFixedLot", group="Position size", label="Lot size", type="float", default=0.10, min=0.01, max=100,
+         show_if=["use_fixed_lot", True]),
+    dict(key="risk_pct", input="InpRiskPct", group="Position size", label="Risk per trade %", type="float", default=0.5, min=0.01, max=5,
+         show_if=["use_fixed_lot", False]),
+    dict(key="max_risk_pct", input="InpMaxRiskPct", group="Position size", label="Skip trade above risk %", type="float", default=1.0, min=0.01, max=5),
+    dict(key="max_lot", input="InpMaxLot", group="Position size", label="Maximum lot", type="float", default=1.0, min=0.01, max=100),
+    dict(key="max_trades_day", input="InpMaxTradesDay", group="Guards", label="Max trades per day", type="int", default=3, min=1, max=20),
+    dict(key="daily_stop_pct", input="InpDailyStopPct", group="Guards", label="Daily stop %", type="float", default=3.0, min=0.1, max=5),
+    dict(key="max_stop_pct", input="InpMaxStopPct", group="Guards", label="Total drawdown stop %", type="float", default=8.0, min=0.1, max=10),
+    dict(key="start_hour", input="InpStartHour", group="Session (server time)", label="Start hour", type="int", default=9, min=0, max=23),
+    dict(key="end_hour", input="InpEndHour", group="Session (server time)", label="End hour", type="int", default=20, min=1, max=24),
+    dict(key="friday_close_hour", input="InpFridayCloseHour", group="Session (server time)", label="Friday close hour", type="int", default=21, min=0, max=24),
+]
+DEFAULT_PARAMS = {f["key"]: f["default"] for f in FIELDS}
+
+
+class StrategyError(ValueError):
+    """The submitted strategy is not valid; the message is shown to the user."""
+
+
+def _clean_value(field, raw):
+    """One setting as the right Python type, inside its allowed range."""
+    label = field["label"]
+    if field["type"] == "bool":
+        if not isinstance(raw, bool):
+            raise StrategyError(f"{label} must be on or off")
+        return raw
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+        raise StrategyError(f"{label} must be a number")
+    if field["type"] == "int":
+        if raw != int(raw):
+            raise StrategyError(f"{label} must be a whole number")
+        value = int(raw)
+    else:
+        value = round(float(raw), 2)       # what the form offers, and enough for every input
+    if not field["min"] <= value <= field["max"]:
+        raise StrategyError(f"{label} must be between {field['min']} and {field['max']}")
+    return value
+
+
+def clean_params(raw):
+    """All settings, validated one by one and against each other. Missing ones get the EA default."""
+    if not isinstance(raw, dict):
+        raise StrategyError("Settings are missing")
+    p = {f["key"]: _clean_value(f, raw.get(f["key"], f["default"])) for f in FIELDS}
+    if p["fast_ema"] >= p["slow_ema"]:
+        raise StrategyError("Fast EMA must be smaller than Slow EMA")
+    if p["start_hour"] >= p["end_hour"]:
+        raise StrategyError("Start hour must be before End hour")
+    if p["daily_stop_pct"] > p["max_stop_pct"]:
+        raise StrategyError("Daily stop cannot be larger than the total drawdown stop")
+    if p["use_fixed_lot"] and p["fixed_lot"] > p["max_lot"]:
+        raise StrategyError("Lot size cannot be larger than Maximum lot")
+    if not p["use_fixed_lot"] and p["risk_pct"] > p["max_risk_pct"]:
+        raise StrategyError("Risk per trade cannot be larger than the risk at which trades are skipped")
+    return p
+
+
+def tester_inputs(params):
+    """`Name=value` lines for the [TesterInputs] section. Every input is always
+    written, so a run never picks up values left over from an earlier test."""
+    def text(v):
+        return ("true" if v else "false") if isinstance(v, bool) else f"{v:g}"
+    return [f"{f['input']}={text(params[f['key']])}" for f in FIELDS]
+
+
+class StrategyStore:
+    """Thread-safe storage of strategies and of which strategy each backtest used."""
+
+    def __init__(self, folder, timeframes, symbol_re):
+        self.file = Path(folder) / "strategies.json"
+        self.runs_file = Path(folder) / "runs.json"
+        self.timeframes = list(timeframes)
+        self.symbol_re = symbol_re
+        self.lock = threading.RLock()
+
+    # ---- files
+
+    @staticmethod
+    def _read(path, empty):
+        """A missing file is an empty store. A damaged one raises, so that the
+        next save cannot silently replace the user's strategies."""
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return empty
+
+    @staticmethod
+    def _write(path, data):
+        """Write to a temporary file first, so a crash never leaves half a file."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def _load(self):
+        items = self._read(self.file, None)
+        if items is None:                  # first start: the EA as it ships
+            items = [self._new(dict(name="EMA crossover", description="The EA's default settings: EMA 20/50 cross, ATR stop, 2R target.",
+                                    symbol="XAUUSD", timeframes=["M15"], params=DEFAULT_PARAMS))]
+            self._write(self.file, items)
+        return items
+
+    # ---- validation
+
+    def _clean(self, raw, others):
+        if not isinstance(raw, dict):
+            raise StrategyError("Nothing to save")
+        name = " ".join(str(raw.get("name") or "").split())
+        if not 1 <= len(name) <= 60:
+            raise StrategyError("Name must be 1 to 60 characters")
+        if any(o["name"].casefold() == name.casefold() for o in others):
+            raise StrategyError("Another strategy already has this name")
+        description = str(raw.get("description") or "").strip()
+        if len(description) > 500:
+            raise StrategyError("Notes can be at most 500 characters")
+        symbol = str(raw.get("symbol") or "").strip()
+        if not self.symbol_re.match(symbol):
+            raise StrategyError("Invalid symbol")
+        tfs = raw.get("timeframes")
+        if not isinstance(tfs, list) or not tfs or any(t not in self.timeframes for t in tfs):
+            raise StrategyError("Pick one or more timeframes")
+        return dict(name=name, description=description, symbol=symbol,
+                    timeframes=[t for t in self.timeframes if t in tfs], params=clean_params(raw.get("params")))
+
+    def _new(self, raw, others=()):
+        now = time.time()
+        return dict(id=secrets.token_hex(4), version=1, created_at=now, updated_at=now, **self._clean(raw, others))
+
+    # ---- strategies
+
+    def list(self):
+        with self.lock:
+            return self._load()
+
+    def get(self, sid):
+        return next((s for s in self.list() if s["id"] == sid), None)
+
+    def create(self, raw):
+        with self.lock:
+            items = self._load()
+            if len(items) >= MAX_STRATEGIES:
+                raise StrategyError(f"At most {MAX_STRATEGIES} strategies")
+            s = self._new(raw, items)
+            self._write(self.file, items + [s])
+            return s
+
+    def update(self, sid, raw):
+        """Save an edit. The version goes up only when something that affects trading changed."""
+        with self.lock:
+            items = self._load()
+            s = next((x for x in items if x["id"] == sid), None)
+            if s is None:
+                return None
+            new = self._clean(raw, [x for x in items if x["id"] != sid])
+            if any(new[k] != s[k] for k in ("symbol", "timeframes", "params")):
+                s["version"] += 1
+            s.update(new, updated_at=time.time())
+            self._write(self.file, items)
+            return s
+
+    def delete(self, sid):
+        with self.lock:
+            items = self._load()
+            left = [s for s in items if s["id"] != sid]
+            if len(left) == len(items):
+                return False
+            self._write(self.file, left)
+            return True
+
+    # ---- backtest runs
+
+    @staticmethod
+    def snapshot(strategy):
+        return {k: strategy[k] for k in ("id", "name", "version", "params")}
+
+    def record_runs(self, tags, snapshot):
+        with self.lock:
+            runs = self._read(self.runs_file, {})
+            runs.update({t: snapshot for t in tags})
+            self._write(self.runs_file, runs)
+
+    def runs(self):
+        with self.lock:
+            return self._read(self.runs_file, {})

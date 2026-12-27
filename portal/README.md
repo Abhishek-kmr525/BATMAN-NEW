@@ -5,6 +5,7 @@ Local web portal for the BatmanGold EA. Runs on the same Mac/PC as MetaTrader 5.
 - **Vault login** – 4-digit passcode on a safe-style keypad. First visit asks you to set it.
 - **Dashboard** – live account and the latest backtest side by side (KPIs, daily-loss and drawdown meters, equity curves, recent trades).
 - **Live Algo** – EA state, Algo Trading check, open positions, EA log, closed trades, and Pause / Resume / Close all buttons.
+- **Strategies** – save, edit, duplicate and delete strategies, and start a backtest from any of them.
 - **Backtest** – every MT5 Strategy Tester run of the EA, with metrics, prop-rule pass/fail, equity curve and trade list.
 
 Live and backtest data are kept separate: the EA on a chart writes to `live/`, each tester run writes its own `results/<run_id>/` folder.
@@ -38,12 +39,23 @@ The MT5 data folder is detected automatically. If the portal says "EA not found"
 BATMAN_DATA_DIR="/path/to/MetaQuotes/Terminal/Common/Files/batman" ./.venv/bin/python server.py
 ```
 
+## Strategies
+
+A strategy is a named set of BatmanGold inputs (EMA periods, stop and target, position size, guards, session) with the symbol and timeframes it is meant for. All strategies use the EA's one entry rule, the EMA crossover; a different entry idea needs new EA code.
+
+- **Start backtest** opens the Backtest page with the strategy, symbol and timeframes filled in. Check the dates and press **Run backtest**.
+- Changing the symbol, timeframes or a setting raises the version (v1, v2, …). Each result keeps the name, version and settings it was run with, also after the strategy is edited or deleted.
+- Starting a strategy here only starts a backtest. It does **not** change the EA on a live chart.
+- Saved in `portal/store/` (git-ignored, so your settings stay on this computer). Back this folder up to keep them. `BATMAN_STORE_DIR` moves it elsewhere.
+
+Tests: `cd portal && ./.venv/bin/python -m unittest discover tests`
+
 ## Backtests
 
 Every backtest runs in MT5's own Strategy Tester on MT5's own history (the broker you are logged in to). There are two ways to start one, and both end up on the **Backtest** page by themselves: the run list refreshes every 3 s, and a new run is selected automatically.
 
 **From the portal:** Backtest → **New backtest**
-1. Symbol (default `XAUUSD`; use your broker's exact name, e.g. with a suffix).
+1. Strategy, then symbol (default `XAUUSD`; use your broker's exact name, e.g. with a suffix).
 2. One or more timeframes (M1 … D1). Each one becomes its own run, and they run one after another.
 3. From / To dates (default: the last year up to today), model (default *Every tick based on real ticks*; *1-minute OHLC* is much faster), deposit and leverage.
 4. **Run backtest**. The job list shows queued / running / done / failed and the elapsed time. When a run is done, *view result →* opens it.
