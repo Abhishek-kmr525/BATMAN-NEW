@@ -38,6 +38,7 @@ from pathlib import Path
 
 from flask import Flask, abort, jsonify, request, send_from_directory, session
 
+from ai import AiDesk, AiError
 from strategies import DEFAULT_PARAMS, FIELDS, StrategyError, StrategyStore, tester_inputs
 
 ROOT = Path(__file__).resolve().parent
@@ -822,6 +823,54 @@ def api_strategy_delete(sid):
     return jsonify(ok=False, error="This strategy no longer exists"), 404
 
 
+# ---------------------------------------------------------------- AI research
+
+def ai_news():
+    """Headlines and economic events for the AI. Empty until the news feed is there."""
+    return dict(items=[], events=[])
+
+
+AI = AiDesk(STORE.file.parent, live_status, live_dir, ai_news)      # its thread starts with the server, not on import
+
+
+@app.errorhandler(AiError)
+def ai_error(e):
+    return jsonify(ok=False, error=str(e)), 400
+
+
+@app.get("/api/ai")
+def api_ai():
+    return jsonify(AI.state())
+
+
+@app.put("/api/ai/jobs/<name>")
+def api_ai_job(name):
+    AI.set_job(name, request.get_json(silent=True))
+    return jsonify(ok=True)
+
+
+@app.delete("/api/ai/jobs/<name>")
+def api_ai_job_delete(name):
+    AI.delete_job(name)
+    return jsonify(ok=True)
+
+
+@app.put("/api/ai/settings")
+def api_ai_settings():
+    b = request.get_json(silent=True) or {}
+    if "every_hours" in b:
+        AI.set_schedule(b["every_hours"])
+    if "auto" in b:
+        AI.set_auto(b["auto"])
+    return jsonify(ok=True)
+
+
+@app.post("/api/ai/research")
+def api_ai_research():
+    AI.ask_research()
+    return jsonify(ok=True)
+
+
 # ---------------------------------------------------------------- overview
 
 @app.get("/api/overview")
@@ -851,4 +900,5 @@ if __name__ == "__main__":
     port = int(os.environ.get("BATMAN_PORT", "8050"))
     print(f"BATMAN portal: http://{host}:{port}")
     print(f"MT5 data folder: {data_dir() or 'not found yet (set BATMAN_DATA_DIR)'}")
+    AI.start()
     app.run(host=host, port=port, debug=False)

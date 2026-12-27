@@ -49,6 +49,7 @@
       <a href="#live" data-view="live"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-8 5 16 3-8h5"/></svg>Live</a>
       <a href="#strategies" data-view="strategies"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h10M18 18h2"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg>Strategies</a>
       <a href="#backtest" data-view="backtest"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3 2"/></svg>Backtest<b class="nav-badge" id="btBadge"></b></a>
+      <a href="#ai" data-view="ai"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM19 15l1 2.5 2 1-2 1-1 2.5-1-2.5-2-1 2-1z"/></svg>AI</a>
     </nav>
     <div class="side-foot">
       <a class="conn" id="connPill" href="#live"><i></i><span>Checking…</span></a>
@@ -188,11 +189,32 @@
         </div>
       </div>
     </div>
+
+    <!-- ---------------- AI RESEARCH ---------------- -->
+    <div class="view hidden" id="view-ai">
+      <header class="vh"><div><h1>AI research</h1><p>The AI looks at prices and news and searches for a gold trade</p></div>
+        <button class="btn go" id="aiRun">Research now</button></header>
+      <div class="panel ai-msg hidden" id="aiMsg" role="status"></div>
+      <div class="panel" id="aiLatest"></div>
+      <div class="split">
+        <div class="panel btform one"><div class="panel-h"><h2>How often</h2></div>
+          <label>Research<select id="aiEvery"></select></label>
+          <p class="sub">Planned research runs only in the EA's trading hours.</p></div>
+        <div class="panel"><div class="panel-h"><h2>Automatic trading</h2><button class="btn go" id="aiAuto">Switch on</button></div>
+          <p class="ai-line" id="aiAutoTxt"></p>
+          <p class="sub">Only on a demo account, with the EA's own lot size and safety limits. The AI can be wrong.</p></div>
+      </div>
+      <div class="panel" id="aiKeysPanel"><div class="panel-h"><h2>API keys</h2><span class="sub">kept on the server, never shown again</span></div><div class="split" id="aiKeys"></div></div>
+      <div class="panel"><div class="panel-h"><h2>Earlier ideas</h2><span class="sub" id="aiScore"></span></div>
+        <p class="sub">Every idea is checked on real prices, also when it was not traded.</p>
+        <div class="table-wrap tall"><table id="aiList"></table></div></div>
+    </div>
   </main>
 </section>
 
 <div class="toast" id="toast"></div>
 <script src="/static/now.js"></script>
+<script src="/static/ai.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

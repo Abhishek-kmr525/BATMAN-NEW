@@ -126,7 +126,7 @@ $('#lockBtn').addEventListener('click', async () => { await api('/api/auth/logou
 // ------------------------------------------------------------ routing
 let view = 'dashboard';
 function go(v) {
-  view = ['dashboard', 'live', 'strategies', 'backtest'].includes(v) ? v : 'dashboard';
+  view = ['dashboard', 'live', 'strategies', 'backtest', 'ai'].includes(v) ? v : 'dashboard';
   $$('.view').forEach((el) => el.classList.toggle('hidden', el.id !== 'view-' + view));
   $$('nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === view));
   refresh();
@@ -543,13 +543,14 @@ $$('.controls [data-cmd]').forEach((b) => b.addEventListener('click', async () =
 let pollH = null;
 async function refresh() {
   // the portal was updated while this page was open: load the new page, unless something is being filled in
-  if (outdated && Date.now() - btTouched > 120000 && $('#stForm').classList.contains('hidden')) return location.reload();
+  if (outdated && Date.now() - btTouched > 120000 && $('#stForm').classList.contains('hidden') && !aiTyping()) return location.reload();
   try {
     const [live, tester] = (await Promise.all([api('/api/live'), api('/api/tester/jobs')])).map((r) => r.body);
     renderMenuState(live, tester);
     if (view === 'dashboard') await renderDashboard(live, tester);
     else if (view === 'live') await renderLive(live, tester);
     else if (view === 'strategies') await renderStrategies();
+    else if (view === 'ai') await renderAi();
     else await renderBacktest();
   } catch (e) { if (e.message !== 'auth') console.error(e); }
 }
@@ -566,6 +567,7 @@ function startApp() {
 }
 
 // ------------------------------------------------------------ boot
+initAi();
 (async () => {
   const st = (await api('/api/auth/state')).body || {};
   if (st.authed) startApp(); else showVault();
