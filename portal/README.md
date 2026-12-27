@@ -60,9 +60,9 @@ Every backtest runs in MT5's own Strategy Tester on MT5's own history (the broke
 1. Strategy, then symbol (default `XAUUSD`; use your broker's exact name, e.g. with a suffix).
 2. One or more timeframes (M1 … D1). Each one becomes its own run, and they run one after another.
 3. From / To dates (default: the last year up to today), model (default *Every tick based on real ticks*; *1-minute OHLC* is much faster), deposit and leverage.
-4. **Run backtest**. The **Pipeline** below the form shows each step of the running job (request received, close MT5, load prices, test, save) and its time, with the % tested, the simulated date, trades so far and the time left. Runs that wait are listed below it in the order they will run. When a run is done, *view result →* opens it.
+4. **Run backtest**. The **Pipeline** below the form shows each step of the running job (request received, close MT5, load prices, test, save) and its time, with the % tested, the simulated date, trades so far and the time left. Runs that wait are listed below it in the order they will run. The **×** of a row removes a finished or waiting run from the list and stops a running one; saved results stay under **Runs**. When a run is done, *view result →* opens it.
 
-The portal writes a tester `.ini` and starts `terminal64.exe /config:<ini>` (through MT5's wine on macOS), with `ShutdownTerminal=1`. MT5 allows only one copy at a time, so **MT5 must be closed** for a portal run. Either close it yourself, or tick **Close MT5 during the run and reopen it after**. If MT5 is open and the box is not ticked, the portal asks first. A live EA on a chart stops while MT5 is closed.
+The portal writes a tester `.ini` and starts `terminal64.exe /config:<ini>` (through MT5's wine on macOS), with `ShutdownTerminal=1`. MT5 allows only one copy at a time, so **MT5 must be closed** for a portal run. Either close it yourself, or tick **Close MT5 during the run and reopen it after**. If MT5 is open and the box is not ticked, the portal asks first. On the Linux server MT5 is always open, so there every run closes and reopens it without the box. A live EA on a chart stops while MT5 is closed.
 
 The % comes from the EA, which writes `progress/<tag>.json` during a portal run. An EA compiled before this was added still runs, but shows no %: copy the new `BatmanGold.mq5` into MT5 and compile it.
 

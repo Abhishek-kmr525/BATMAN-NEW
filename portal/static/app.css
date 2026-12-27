@@ -210,6 +210,8 @@ tr:hover td{background:rgba(255,255,255,.02)}
 @media (prefers-reduced-motion:reduce){.step.running i{animation:none}}
 .job .jinfo{grid-column:1/-1;color:var(--mut);font-size:12px} .job .jinfo b{color:var(--violet)}
 .step.waiting,.reopen.waiting{color:var(--mut)} .step.running,.reopen.running{color:var(--amber);font-weight:600} .step.done,.reopen.done{color:var(--green)} .step.failed,.reopen.failed{color:var(--red)}
+.job .x{width:32px;height:32px;margin-left:6px;border-radius:8px;border:1px solid var(--line);background:none;color:var(--mut);font-size:18px;line-height:1}
+.job .x:hover{color:var(--red);border-color:var(--red)} .job .x:disabled{opacity:.4}
 .reopen{padding:2px 12px;font-size:12px}
 @media (max-width:700px){.job{grid-template-columns:1fr auto auto}.job>span:nth-child(2){grid-column:1/-1;grid-row:2}
   .pipe{flex-direction:column;gap:14px}.step{flex-direction:row;gap:12px;text-align:left}.step small{margin-left:auto}
