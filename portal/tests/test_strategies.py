@@ -79,6 +79,17 @@ class Api(unittest.TestCase):
         self.assertEqual(c.get("/api/strategies").status_code, 401)
         self.assertEqual(c.post("/api/strategies", json=strategy()).status_code, 401)
 
+    def test_healthz_reports_a_waiting_backtest(self):
+        c = server.app.test_client()                    # no login
+        self.assertEqual(c.get("/healthz").json, dict(ok=True, busy=False))
+        self.run_backtest("")
+        self.assertEqual(c.get("/healthz").json, dict(ok=True, busy=True))
+        for job in server.JOBS:
+            job["status"] = "done"
+        self.assertEqual(c.get("/healthz").json, dict(ok=True, busy=False))
+        server.JOBS[0]["reopen_mt5"] = True
+        self.assertEqual(c.get("/healthz").json, dict(ok=True, busy=True))
+
     def test_starts_with_the_ea_defaults(self):
         items = self.c.get("/api/strategies").json["strategies"]
         self.assertEqual([(s["name"], s["params"]) for s in items], [("EMA crossover", DEFAULT_PARAMS)])

@@ -13,6 +13,7 @@ Environment variables (all optional):
     BATMAN_PORT       port, default 8050
     BATMAN_HOST       bind address, default 127.0.0.1 (this computer only)
     BATMAN_MT5_DIR    MT5 install folder (with terminal64.exe), for portal-started backtests
+    BATMAN_MT5_DATA_DIR  MT5 data folder (with MQL5 and Tester), if it is not the install folder
     BATMAN_WINE       wine binary used to start MT5 on macOS
     BATMAN_WINEPREFIX wine prefix of the MT5 install on macOS
     BATMAN_STORE_DIR  folder for saved strategies, default portal/store
@@ -320,6 +321,7 @@ WINE = Path(os.environ.get("BATMAN_WINE", "/Applications/MetaTrader 5.app/Conten
 MT5_DIR = Path(os.environ.get(
     "BATMAN_MT5_DIR",
     WINEPREFIX / "drive_c/Program Files/MetaTrader 5" if IS_MAC else r"C:\Program Files\MetaTrader 5")).expanduser()
+MT5_DATA_DIR = Path(os.environ.get("BATMAN_MT5_DATA_DIR", MT5_DIR)).expanduser()
 MT5_APP_NAME = "MetaTrader 5"
 
 TIMEFRAMES = {"M1": "M1", "M5": "M5", "M15": "M15", "M30": "M30", "H1": "H1", "H4": "H4", "D1": "D1"}
@@ -384,7 +386,7 @@ def mt5_open():
 
 
 def tester_log_tail(n=6):
-    f = MT5_DIR / "Tester" / "logs" / (dt.date.today().strftime("%Y%m%d") + ".log")
+    f = MT5_DATA_DIR / "Tester" / "logs" / (dt.date.today().strftime("%Y%m%d") + ".log")
     try:
         lines = f.read_bytes().decode("utf-16", errors="ignore").splitlines()
     except OSError:
@@ -527,6 +529,15 @@ def _public(job):
     elif job.get("started_at") and job.get("finished_at"):
         j["elapsed"] = int(job["finished_at"] - job["started_at"])
     return j
+
+
+@app.get("/healthz")
+def healthz():
+    """For the server's update script, so it needs no login: is the portal up, and may it be
+    restarted now? Busy also covers a finished run whose MT5 still has to be reopened."""
+    with JOBS_LOCK:
+        busy = any(j["status"] in ("queued", "running") or j.get("reopen_mt5") for j in JOBS)
+    return jsonify(ok=True, busy=busy)
 
 
 @app.get("/api/tester/config")

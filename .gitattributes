@@ -1,0 +1,2 @@
+# Windows PowerShell scripts are run straight from GitHub and from a clone: keep one line ending.
+*.ps1 text eol=crlf

@@ -1,0 +1,84 @@
+# Runs the real server setup on a clean Windows machine, with MT5, before it reaches the server.
+name: Windows setup
+
+on:
+  pull_request:
+    paths: ['deploy/**', 'portal/**', 'mt5/**', '.github/workflows/windows-setup.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: powershell
+    env:
+      BRANCH: ${{ github.head_ref }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Portal tests
+        run: |
+          python -m pip install -q -r portal/requirements.txt
+          python -m unittest discover portal/tests
+          exit $LASTEXITCODE
+
+      - name: Set up without MT5
+        run: |
+          & ([scriptblock]::Create((Get-Content deploy/windows/setup.ps1 -Raw))) -Branch $env:BRANCH
+          $h = Invoke-RestMethod http://127.0.0.1:8050/healthz
+          if (-not $h.ok) { throw 'portal is not healthy' }
+          $open = Get-NetTCPConnection -LocalPort 8050 -State Listen | Where-Object LocalAddress -ne '127.0.0.1'
+          if ($open) { throw 'portal is reachable from outside' }
+
+      - name: Install and open MT5
+        run: |
+          $exe = "$env:TEMP\mt5setup.exe"
+          Invoke-WebRequest https://download.terminal.free/cdn/web/metaquotes.ltd/mt5/mt5setup.exe -OutFile $exe -UseBasicParsing
+          if ((Get-AuthenticodeSignature $exe).Status -ne 'Valid') { throw 'bad signature' }
+          Start-Process $exe -ArgumentList '/auto'
+          $dir = 'C:\Program Files\MetaTrader 5'
+          foreach ($i in 1..60) { if (Test-Path "$dir\MetaEditor64.exe") { break }; Start-Sleep 5 }
+          Start-Sleep 15
+          if (-not (Get-Process terminal64 -ErrorAction SilentlyContinue)) { Start-Process "$dir\terminal64.exe" }
+
+      - name: The running agent adds the EA by itself
+        run: |
+          $ea = "$env:APPDATA\MetaQuotes\Terminal\*\MQL5\Experts\BatmanGold.ex5"
+          foreach ($i in 1..60) { if (Test-Path $ea) { break }; Start-Sleep 5 }
+          if (-not (Test-Path $ea)) { throw 'EA was not compiled into MT5' }
+          Get-Item $ea
+
+      - name: An update restarts the portal, a broken one is undone
+        run: |
+          $app = 'C:\BATMAN\app'
+          function Listener { (Get-NetTCPConnection -LocalPort 8050 -State Listen -ErrorAction SilentlyContinue).OwningProcess }
+          # A local copy of GitHub, so that commits can be made here
+          git clone -q --bare $app C:\origin.git
+          git -C $app remote set-url origin C:\origin.git
+          git clone -q -b $env:BRANCH C:\origin.git C:\work
+          git -C C:\work config user.email ci@example.com
+          git -C C:\work config user.name ci
+          function Push($line) {
+            Add-Content C:\work\portal\server.py $line
+            git -C C:\work commit -qam test
+            git -C C:\work push -q origin HEAD
+            git -C C:\work rev-parse HEAD
+          }
+          $before = Listener
+          $good = Push '# harmless'
+          foreach ($i in 1..40) { $now = Listener; if ($now -and $now -ne $before) { break }; Start-Sleep 5 }
+          if (-not $now -or $now -eq $before) { throw 'portal was not restarted' }
+          if ((git -C $app rev-parse HEAD) -ne $good) { throw 'good commit was not installed' }
+          $bad = Push 'raise SystemExit(1)'
+          foreach ($i in 1..40) { if (Test-Path C:\BATMAN\bad-commit.txt) { break }; Start-Sleep 5 }
+          Start-Sleep 5
+          if ((git -C $app rev-parse HEAD) -ne $good) { throw 'broken commit was not undone' }
+          if (-not (Invoke-RestMethod http://127.0.0.1:8050/healthz).ok) { throw 'portal is down' }
+
+      - name: Logs
+        if: always()
+        run: Get-Content C:\BATMAN\logs\*.log -ErrorAction SilentlyContinue

@@ -31,6 +31,8 @@ python3 -m venv .venv && ./.venv/bin/pip install -r requirements.txt
 ./.venv/bin/python server.py
 ```
 
+Windows server (AWS): see [`deploy/windows/README.md`](../deploy/windows/README.md).
+
 Open <http://127.0.0.1:8050>.
 
 The MT5 data folder is detected automatically. If the portal says "EA not found", set it yourself:
