@@ -6,10 +6,12 @@ guards, session) plus the symbol and timeframes it is meant for. This module
 owns the list of settings (FIELDS), validation, storage and the translation
 into MT5 tester inputs. It knows nothing about HTTP; server.py does that.
 
-Two JSON files are kept in the store folder (git-ignored, never published):
+Three JSON files are kept in the store folder (git-ignored, never published):
     strategies.json   the strategies as they are now
     runs.json         backtest tag -> the exact strategy version that was run,
                       so old results stay correct after an edit or delete
+    presets.json      which built-in strategies (PRESETS) were already added,
+                      so a deleted one does not come back
 """
 
 import json
@@ -22,19 +24,44 @@ from pathlib import Path
 
 MAX_STRATEGIES = 200
 
+# Entry rules: the numbers of ENUM_STRATEGY in BatmanGold.mq5
+EMA, RIZZY = 0, 1
+
 # One row per editable EA input. `input` is the name in BatmanGold.mq5 and the
-# defaults are the EA's own. `show_if` only affects the form: [other key, value].
+# defaults are the EA's own. `show_if` only affects the form: the values other
+# settings must have for this one to matter.
 FIELDS = [
-    dict(key="fast_ema", input="InpFastEMA", group="Entry", label="Fast EMA", type="int", default=20, min=2, max=500),
-    dict(key="slow_ema", input="InpSlowEMA", group="Entry", label="Slow EMA", type="int", default=50, min=3, max=1000),
-    dict(key="atr_period", input="InpATRPeriod", group="Exit", label="ATR period", type="int", default=14, min=2, max=200),
-    dict(key="sl_atr_mult", input="InpSLATRMult", group="Exit", label="Stop-loss (× ATR)", type="float", default=1.5, min=0.1, max=20),
-    dict(key="rr", input="InpRR", group="Exit", label="Take-profit (× stop)", type="float", default=2.0, min=0.1, max=20),
+    dict(key="entry", input="InpStrategy", group="Entry", label="Entry rule", type="choice", default=EMA,
+         options=[[EMA, "EMA crossover"], [RIZZY, "Little Rizzy"]]),
+    dict(key="fast_ema", input="InpFastEMA", group="Entry", label="Fast EMA", type="int", default=20, min=2, max=500,
+         show_if=dict(entry=EMA)),
+    dict(key="slow_ema", input="InpSlowEMA", group="Entry", label="Slow EMA", type="int", default=50, min=3, max=1000,
+         show_if=dict(entry=EMA)),
+    dict(key="bb_period", input="InpBBPeriod", group="Entry", label="Bollinger middle line", type="int", default=20, min=2, max=500,
+         show_if=dict(entry=RIZZY)),
+    dict(key="pivot_bars", input="InpPivotBars", group="Entry", label="Swing: bars on each side", type="int", default=5, min=1, max=50,
+         show_if=dict(entry=RIZZY)),
+    dict(key="risk_in_swing", input="InpRiskInSwing", group="Entry", label="Skip if stop is wider than the swing", type="bool", default=True,
+         show_if=dict(entry=RIZZY)),
+    dict(key="atr_period", input="InpATRPeriod", group="Exit", label="ATR period", type="int", default=14, min=2, max=200,
+         show_if=dict(entry=EMA)),
+    dict(key="sl_atr_mult", input="InpSLATRMult", group="Exit", label="Stop-loss (× ATR)", type="float", default=1.5, min=0.1, max=20,
+         show_if=dict(entry=EMA)),
+    dict(key="rr", input="InpRR", group="Exit", label="Take-profit (× stop)", type="float", default=2.0, min=0.1, max=20,
+         show_if=dict(entry=EMA)),
+    dict(key="early_exit", input="InpEarlyExit", group="Exit", label="Early exit", type="bool", default=True,
+         show_if=dict(entry=RIZZY)),
+    dict(key="early_exit_pct", input="InpEarlyExitPct", group="Exit", label="Early exit at % of full target", type="float", default=50, min=1, max=100,
+         show_if=dict(entry=RIZZY, early_exit=True)),
+    dict(key="custom_rr", input="InpCustomRR", group="Exit", label="Target from risk:reward (off = swing size)", type="bool", default=False,
+         show_if=dict(entry=RIZZY)),
+    dict(key="rizzy_rr", input="InpRizzyRR", group="Exit", label="Full target (× stop)", type="float", default=2.0, min=0.1, max=20,
+         show_if=dict(entry=RIZZY, custom_rr=True)),
     dict(key="use_fixed_lot", input="InpUseFixedLot", group="Position size", label="Fixed lot size", type="bool", default=True),
     dict(key="fixed_lot", input="InpFixedLot", group="Position size", label="Lot size", type="float", default=0.10, min=0.01, max=100,
-         show_if=["use_fixed_lot", True]),
+         show_if=dict(use_fixed_lot=True)),
     dict(key="risk_pct", input="InpRiskPct", group="Position size", label="Risk per trade %", type="float", default=0.5, min=0.01, max=5,
-         show_if=["use_fixed_lot", False]),
+         show_if=dict(use_fixed_lot=False)),
     dict(key="max_risk_pct", input="InpMaxRiskPct", group="Position size", label="Skip trade above risk %", type="float", default=1.0, min=0.01, max=5),
     dict(key="max_lot", input="InpMaxLot", group="Position size", label="Maximum lot", type="float", default=1.0, min=0.01, max=100),
     dict(key="max_trades_day", input="InpMaxTradesDay", group="Guards", label="Max trades per day", type="int", default=3, min=1, max=20),
@@ -45,6 +72,15 @@ FIELDS = [
     dict(key="friday_close_hour", input="InpFridayCloseHour", group="Session (server time)", label="Friday close hour", type="int", default=21, min=0, max=24),
 ]
 DEFAULT_PARAMS = {f["key"]: f["default"] for f in FIELDS}
+
+# Strategies that come with the portal. Each is added to the user's list once.
+PRESETS = {
+    "ema": dict(name="EMA crossover", description="The EA's default settings: EMA 20/50 cross, ATR stop, 2R target.",
+                symbol="XAUUSD", timeframes=["M15"], params=DEFAULT_PARAMS),
+    # Sized by risk: the stop is a swing high/low, so its distance differs a lot from trade to trade
+    "little-rizzy": dict(name="Little Rizzy", description="Close crosses the Bollinger middle line. Stop at the last swing, exit at 50% of the swing size.",
+                         symbol="XAUUSD", timeframes=["M15"], params=dict(DEFAULT_PARAMS, entry=RIZZY, use_fixed_lot=False)),
+}
 
 
 class StrategyError(ValueError):
@@ -60,6 +96,10 @@ def _clean_value(field, raw):
         return raw
     if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
         raise StrategyError(f"{label} must be a number")
+    if field["type"] == "choice":
+        if raw not in [value for value, _ in field["options"]]:
+            raise StrategyError(f"{label} is not one of the choices")
+        return int(raw)
     if field["type"] == "int":
         if raw != int(raw):
             raise StrategyError(f"{label} must be a whole number")
@@ -76,7 +116,7 @@ def clean_params(raw):
     if not isinstance(raw, dict):
         raise StrategyError("Settings are missing")
     p = {f["key"]: _clean_value(f, raw.get(f["key"], f["default"])) for f in FIELDS}
-    if p["fast_ema"] >= p["slow_ema"]:
+    if p["entry"] == EMA and p["fast_ema"] >= p["slow_ema"]:
         raise StrategyError("Fast EMA must be smaller than Slow EMA")
     if p["start_hour"] >= p["end_hour"]:
         raise StrategyError("Start hour must be before End hour")
@@ -103,6 +143,7 @@ class StrategyStore:
     def __init__(self, folder, timeframes, symbol_re):
         self.file = Path(folder) / "strategies.json"
         self.runs_file = Path(folder) / "runs.json"
+        self.presets_file = Path(folder) / "presets.json"
         self.timeframes = list(timeframes)
         self.symbol_re = symbol_re
         self.lock = threading.RLock()
@@ -128,10 +169,17 @@ class StrategyStore:
 
     def _load(self):
         items = self._read(self.file, None)
-        if items is None:                  # first start: the EA as it ships
-            items = [self._new(dict(name="EMA crossover", description="The EA's default settings: EMA 20/50 cross, ATR stop, 2R target.",
-                                    symbol="XAUUSD", timeframes=["M15"], params=DEFAULT_PARAMS))]
+        # A list without presets.json is from before that file existed and had only the EMA preset
+        added = self._read(self.presets_file, [] if items is None else ["ema"])
+        items = items or []
+        for s in items:                    # settings that are newer than the saved strategy
+            s["params"] = {**DEFAULT_PARAMS, **s["params"]}
+        missing = [k for k in PRESETS if k not in added]
+        if missing:
+            names = {s["name"].casefold() for s in items}
+            items += [self._new(PRESETS[k]) for k in missing if PRESETS[k]["name"].casefold() not in names]
             self._write(self.file, items)
+            self._write(self.presets_file, added + missing)
         return items
 
     # ---- validation

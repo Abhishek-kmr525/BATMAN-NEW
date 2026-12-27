@@ -1,6 +1,6 @@
 # mt5/ — Expert Advisor
 
-`Experts/BatmanGold.mq5` — version 1 EA for XAUUSD (M15 EMA 20/50 crossover, ATR stop, 2R target) with prop-firm guards. Its job in v1 is to prove the pipeline end to end; the strategy is a placeholder.
+`Experts/BatmanGold.mq5` — version 1 EA for XAUUSD (M15 EMA 20/50 crossover, ATR stop, 2R target) with prop-firm guards. The *Entry rule* input switches it to [Little Rizzy](../strategies/little-rizzy/SPEC.md). Its job in v1 is to prove the pipeline end to end; the strategy is a placeholder.
 
 ## Install (macOS or Windows)
 
