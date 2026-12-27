@@ -29,6 +29,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -79,6 +80,16 @@ SECRET = _load_secret()
 app.secret_key = SECRET["session_key"]
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
                   PERMANENT_SESSION_LIFETIME=SESSION_HOURS * 3600)
+
+# Which page files this portal serves. An open page compares it to notice that it is out of date.
+PAGE_VERSION = hashlib.sha256(b"".join(p.read_bytes() for p in sorted(STATIC.glob("*.*")))).hexdigest()[:12]
+
+
+@app.after_request
+def page_version(response):
+    response.headers["X-Page-Version"] = PAGE_VERSION
+    return response
+
 
 LOCK = {"fails": 0, "until": 0.0, "level": 0}
 
@@ -318,6 +329,7 @@ def api_backtest(run_id):
 
 IS_MAC = sys.platform == "darwin"
 USES_WINE = sys.platform != "win32"
+MT5_ALWAYS_ON = USES_WINE and not IS_MAC     # Linux server: MT5 runs as a service, so every run closes and reopens it
 WINEPREFIX = Path(os.environ.get(
     "BATMAN_WINEPREFIX",
     "~/Library/Application Support/net.metaquotes.wine.metatrader5" if IS_MAC else "~/.mt5")).expanduser()
@@ -384,6 +396,14 @@ def mt5_quit(timeout=90):
             return True
         time.sleep(2)
     return False
+
+
+def mt5_force_quit():
+    """End a test MT5 that does not close when asked, with its tester process."""
+    for name in ("terminal64.exe", "metatester64.exe"):
+        cmd = ["taskkill", "/F", "/IM", name]
+        env = dict(os.environ, WINEPREFIX=str(WINEPREFIX), WINEDEBUG="-all") if USES_WINE else None
+        subprocess.run(([str(WINE)] if USES_WINE else []) + cmd, capture_output=True, env=env, timeout=60)
 
 
 def mt5_open():
@@ -484,14 +504,31 @@ def _read_progress(job):
     _set(job, progress=new)
 
 
+class Stopped(Exception):
+    """The user closed the running job on the page."""
+
+
 def _wait_while(alive, job, deadline):
     """Follow the run while MT5 is up. False = the time limit was reached."""
     while alive():
+        if job["stop"]:
+            raise Stopped
         if time.time() > deadline:
             return False
         _read_progress(job)
         time.sleep(1)
     return True
+
+
+def _stop_job(job):
+    """Close the MT5 of a stopped test and drop the half result the EA may have written."""
+    if mt5_running() and not mt5_quit(timeout=20):
+        mt5_force_quit()
+    time.sleep(2)
+    for p in run_dirs():
+        if (read_json(p / "run.json") or {}).get("tag") == job["id"]:
+            shutil.rmtree(p, ignore_errors=True)
+    _set(job, status="cancelled", note="")
 
 
 def _run_job(job):
@@ -507,6 +544,8 @@ def _run_job(job):
         if not mt5_quit():
             return _set(job, status="failed", error="Could not close MT5. Close it yourself and run again.")
         REOPEN["state"] = "waiting"
+        if job["stop"]:
+            return _set(job, status="cancelled", note="")
 
     ini = MT5_DIR / f"batman_portal_{job['id']}.ini"
     ini.write_text(_ini_text(job), encoding="ascii")
@@ -527,6 +566,8 @@ def _run_job(job):
         if not _wait_while(mt5_running, job, deadline):
             mt5_quit()
             return _set(job, status="failed", error=f"Timed out after {JOB_TIMEOUT // 3600} h")
+    except Stopped:
+        return _stop_job(job)
     except OSError as e:
         return _set(job, status="failed", error=f"Could not start MT5: {e}")
     finally:
@@ -625,7 +666,7 @@ def healthz():
 @app.get("/api/tester/config")
 def api_tester_config():
     today = dt.date.today()
-    return jsonify(mt5_found=mt5_installed(), mt5_running=mt5_running(), mt5_dir=str(MT5_DIR),
+    return jsonify(mt5_found=mt5_installed(), mt5_running=mt5_running(), mt5_always_on=MT5_ALWAYS_ON, mt5_dir=str(MT5_DIR),
                    timeframes=list(TIMEFRAMES), models=list(MODELS), leverages=sorted(LEVERAGES, key=lambda x: int(x[2:])),
                    defaults=dict(symbol="XAUUSD", timeframes=["M15"], model="real_ticks", deposit=10000,
                                  leverage="1:100", **{"from": (today - dt.timedelta(days=365)).isoformat(),
@@ -683,7 +724,7 @@ def api_tester_run():
         if not strategy:
             return err("This strategy no longer exists")
         strategy = STORE.snapshot(strategy)                        # a later edit must not change a queued run
-    close_mt5 = b.get("close_mt5") is True
+    close_mt5 = MT5_ALWAYS_ON or b.get("close_mt5") is True
     with JOBS_LOCK:
         if sum(j["status"] in ("queued", "running") for j in JOBS) + len(tfs) > MAX_QUEUE:
             return err("Too many runs queued")
@@ -692,7 +733,7 @@ def api_tester_run():
             job = dict(id=secrets.token_hex(4), symbol=symbol, timeframe=tf, model=model, leverage=lev,
                        deposit=deposit, close_mt5=close_mt5, strategy=strategy, status="queued", created_at=time.time(),
                        started_at=None, finished_at=None, run_id=None, error=None, note="",
-                       steps=["sent", "load", "test", "save"], step=None, step_at=None, step_starts={}, progress=None,
+                       steps=["sent", "load", "test", "save"], step=None, step_at=None, step_starts={}, progress=None, stop=False,
                        **{"from": f, "to": t})
             new.append(job)
         if strategy:                                               # saved before the worker can pick a job up
@@ -703,14 +744,21 @@ def api_tester_run():
     return jsonify(ok=True, jobs=new)
 
 
-@app.post("/api/tester/jobs/<job_id>/cancel")
-def api_tester_cancel(job_id):
+@app.post("/api/tester/jobs/<job_id>/close")
+def api_tester_close(job_id):
+    """The x of a row: a waiting or finished job leaves the list, a running test is stopped.
+    Results of finished tests stay under Runs."""
     with JOBS_LOCK:
-        for j in JOBS:
-            if j["id"] == job_id and j["status"] == "queued":
-                j.update(status="cancelled", finished_at=time.time())
-                return jsonify(ok=True)
-    return jsonify(ok=False, error="Only queued runs can be cancelled"), 409
+        job = next((j for j in JOBS if j["id"] == job_id), None)
+        if not job:
+            return jsonify(ok=True)                                # already gone
+        if job["status"] != "running":
+            JOBS.remove(job)
+        elif job["step"] == "save":
+            return jsonify(ok=False, error="The test is already finished and is being saved"), 409
+        else:
+            job.update(stop=True, note="Stopping…")
+    return jsonify(ok=True)
 
 
 # ---------------------------------------------------------------- strategies
