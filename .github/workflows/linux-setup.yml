@@ -27,6 +27,18 @@ jobs:
           ! ss -Hltn | grep -E ':(8050|5901) ' | grep -vE '127\.0\.0\.1|\[::1\]'
           free -m; ps -eo rss,args --sort=-rss | grep -iE '\.exe|wine' | cut -c1-120 | head
 
+      - name: The public address asks for the password first
+        run: |
+          export PUBLIC_IP=$(hostname -I | awk '{print $1}') PUBLIC_TLS=internal
+          public=~/batman/app/deploy/linux/public.sh
+          ! bash $public                                       # refuses while anyone could still choose the passcode
+          curl -fs -H 'Content-Type: application/json' -d '{"code":"1234"}' http://127.0.0.1:8050/api/auth/setup
+          bash $public; sleep 5
+          code() { curl -sk -o /dev/null -w '%{http_code}' "$@" "https://$PUBLIC_IP/healthz"; }
+          pw=$(sed -n 's/^Password: //p' ~/batman/portal-login.txt); echo "::add-mask::$pw"
+          [ "$(code)" = 401 ]; [ "$(code -u batman:wrong)" = 401 ]; [ "$(code -u "batman:$pw")" = 200 ]
+          bash $public --off; ! code
+
       - name: An update restarts the portal, a broken one is undone
         run: |
           app=~/batman/app
