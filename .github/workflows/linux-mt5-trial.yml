@@ -1,0 +1,53 @@
+# Trial, not for merging: does MT5 from MetaQuotes' own Linux script work on a small Ubuntu server?
+name: Linux MT5 trial
+on:
+  push:
+    branches: [claude/project-thread-maz06h]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DISPLAY: ':99'
+      WINEPREFIX: /home/runner/.mt5
+      WINEDEBUG: '-all'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Official script
+        run: |
+          sudo apt-get update -q >/dev/null; sudo apt-get install -yq xvfb imagemagick x11-apps smem >/dev/null
+          Xvfb :99 -screen 0 1280x800x24 & 
+          mkdir -p /tmp/dl && cd /tmp/dl
+          wget -q https://download.terminal.free/cdn/web/metaquotes.software.corp/mt5/mt5linux.sh
+          echo ---- script; cat mt5linux.sh; echo ---- end
+          chmod +x mt5linux.sh
+          (yes | timeout 900 ./mt5linux.sh) > /tmp/install.log 2>&1 &
+          D="$WINEPREFIX/drive_c/Program Files/MetaTrader 5"
+          for i in $(seq 1 90); do
+            [ -f "$D/MetaEditor64.exe" ] && break
+            [ $((i % 6)) = 0 ] && import -window root /tmp/install-$i.png || true
+            sleep 10
+          done
+          tail -c 3000 /tmp/install.log; wine --version; ls "$D"
+      - name: Start MT5 and measure memory
+        if: always()
+        run: |
+          D="$WINEPREFIX/drive_c/Program Files/MetaTrader 5"
+          sleep 30
+          pgrep -f terminal64.exe >/dev/null || { cd "$D"; nohup wine terminal64.exe /portable >/tmp/t.log 2>&1 & }
+          for i in 1 2 3 4; do sleep 30; echo "== $((i*30)) s"; smem -c 'pss rss command' -s pss -r | grep -iE 'wine|\.exe|PSS' | cut -c1-120 | head -15
+            echo "total PSS MB: $(smem -H -c 'pss command' | grep -iE 'wine|\.exe' | awk '{s+=$1} END {print s/1024}')"; free -m | sed -n 2p; done
+          import -window root /tmp/running.png
+      - name: Compile the EA
+        if: always()
+        run: |
+          D="$WINEPREFIX/drive_c/Program Files/MetaTrader 5"
+          find "$WINEPREFIX" -name Trade.mqh | head
+          mkdir -p "$D/MQL5/Experts"; cp mt5/Experts/BatmanGold.mq5 "$D/MQL5/Experts/"
+          cd "$D"; timeout 180 wine MetaEditor64.exe '/compile:MQL5\Experts\BatmanGold.mq5' /log || true
+          ls -la MQL5/Experts; iconv -f utf-16 -t utf-8 MQL5/Experts/BatmanGold.log | tail -5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: '/tmp/*.png' }
