@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/Abhishek-kmr525/BATMAN-NEW/claude/adoring-maxwell-j24gn4/deploy/linux/setup.sh | bash
 #
 # Installs Wine and MetaTrader 5 (the steps of MetaQuotes' own Linux script, unattended), a private desktop
-# to show MT5 on, the portal, and a timer that follows GitHub. Desktop and portal listen on this server only.
+# to show MT5 on, the portal, and a timer that follows GitHub. Everything of BATMAN is in ~/batman. Desktop and portal listen on this server only.
 # It never attaches the EA to a chart and never turns Algo Trading on.
 set -euo pipefail
 
@@ -14,7 +14,7 @@ BRANCH="${BRANCH:-claude/adoring-maxwell-j24gn4}"
 REPO=https://github.com/Abhishek-kmr525/BATMAN-NEW.git
 MT5_URL=https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe
 BASE="$HOME/batman"
-export WINEPREFIX="$HOME/.mt5" WINEDEBUG=-all DISPLAY=:1
+export WINEPREFIX="$BASE/mt5" WINEDEBUG=-all DISPLAY=:1
 MT5_DIR="$WINEPREFIX/drive_c/Program Files/MetaTrader 5"
 
 step() { printf '\n== %s\n' "$*"; }
@@ -39,7 +39,7 @@ fi
 wine --version
 
 step "Code in $BASE"
-mkdir -p "$BASE/store" "$HOME/.vnc"
+mkdir -p "$BASE/store"
 [ -d "$BASE/app/.git" ] || git clone -q --branch "$BRANCH" "$REPO" "$BASE/app"
 echo "$BRANCH" > "$BASE/branch"
 rm -f "$BASE/bad-commit" "$BASE/ea-state"
@@ -59,13 +59,13 @@ step "Services"
 if [ ! -f "$BASE/vnc-password.txt" ]; then           # VNC uses at most 8 characters; reachable only through SSH
     (umask 077; openssl rand -hex 4 > "$BASE/vnc-password.txt")
 fi
-(umask 077; tigervncpasswd -f < "$BASE/vnc-password.txt" > "$HOME/.vnc/passwd")
+(umask 077; tigervncpasswd -f < "$BASE/vnc-password.txt" > "$BASE/vnc-passwd")
 unit() {   # unit <name> <description> <after> : the [Service] lines come from stdin
     { printf '[Unit]\nDescription=%s\nAfter=network-online.target %s\nWants=network-online.target\n\n[Service]\nUser=%s\nEnvironmentFile=%s\n' "$2" "$3" "$USER" "$BASE/env"
       cat; printf '\n[Install]\nWantedBy=multi-user.target\n'; } | sudo tee "/etc/systemd/system/$1.service" >/dev/null
 }
 unit batman-desktop "BATMAN desktop (VNC, this server only)" "" <<EOF
-ExecStart=/usr/bin/Xtigervnc :1 -localhost=1 -rfbport 5901 -geometry 1440x860 -depth 24 -SecurityTypes VncAuth -PasswordFile $HOME/.vnc/passwd -AlwaysShared
+ExecStart=/usr/bin/Xtigervnc :1 -localhost=1 -rfbport 5901 -geometry 1440x860 -depth 24 -SecurityTypes VncAuth -PasswordFile $BASE/vnc-passwd -AlwaysShared
 Restart=always
 RestartSec=2
 EOF

@@ -150,7 +150,7 @@ _CANDIDATE_GLOBS = [
     f"~/Library/Application Support/net.metaquotes.wine.metatrader5/{_COMMON}",
     f"~/Library/Application Support/*/{_COMMON}",
     f"~/Library/Application Support/*/*/*/{_COMMON}",
-    f"~/.mt5/{_COMMON}",                                             # MetaQuotes' Linux script
+    f"{os.environ.get('BATMAN_WINEPREFIX', '~/.mt5')}/{_COMMON}",     # Linux
     f"~/.wine/{_COMMON}",
     "~/AppData/Roaming/MetaQuotes/Terminal/Common/Files",            # Windows
 ]

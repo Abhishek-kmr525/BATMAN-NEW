@@ -41,4 +41,4 @@ So **anything merged into that branch is live on the server within a minute or t
 | `batman-portal` | the portal |
 | `batman-update.timer` | updates from GitHub |
 
-Logs: `journalctl -u batman-portal` (or another name). Saved strategies are in `~/batman/store`.
+Logs: `journalctl -u batman-portal` (or another name). Everything is in `~/batman`: the code in `app`, MetaTrader 5 in `mt5`, saved strategies in `store`.

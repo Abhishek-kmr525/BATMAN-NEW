@@ -23,7 +23,7 @@ jobs:
       - name: MT5 runs, the EA is compiled, nothing is open to the network
         run: |
           pgrep -af terminal64.exe
-          find ~/.mt5/drive_c -name BatmanGold.ex5 | grep .
+          find ~/batman/mt5/drive_c -name BatmanGold.ex5 | grep .
           ! ss -Hltn | grep -E ':(8050|5901) ' | grep -vE '127\.0\.0\.1|\[::1\]'
           free -m; ps -eo rss,args --sort=-rss | grep -iE '\.exe|wine' | cut -c1-120 | head
 
