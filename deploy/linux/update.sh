@@ -35,9 +35,12 @@ update_code() {
 # compile <folder with BatmanGold.mq5> <MQL5 folder>: true when the log says 0 errors.
 # MetaEditor's exit code does not say whether it worked.
 compile() {
+    local log
     (cd "$1" && rm -f BatmanGold.log &&
-        timeout 180 wine "$MT5/MetaEditor64.exe" "/compile:BatmanGold.mq5" "/include:$(winepath -w "$2")" /log >/dev/null 2>&1
-     iconv -f utf-16 -t utf-8 BatmanGold.log 2>/dev/null | tee /dev/stderr | grep -Eq 'Result:? *0 errors')
+        timeout 180 wine "$MT5/MetaEditor64.exe" "/compile:BatmanGold.mq5" "/include:$(winepath -w "$2")" /log) >/dev/null 2>&1
+    log=$(iconv -f utf-16 -t utf-8 "$1/BatmanGold.log" 2>&1 | tr -d '\r' | grep -E 'error|Result|cannot' | tail -5)
+    echo "MetaEditor: ${log:-no log}"
+    grep -Eq 'Result:? *0 errors' <<<"$log"
 }
 
 update_ea() {
@@ -47,7 +50,7 @@ update_ea() {
     trade=$(find "$WINEPREFIX/drive_c" -path '*/MQL5/Include/Trade/Trade.mqh' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)
     [ -n "$trade" ] || return
     mql="${trade%/Include/Trade/Trade.mqh}"
-    key="$(sha256sum < "$EA") $mql"
+    key="$(cat "$EA" "$APP/deploy/linux/update.sh" | sha256sum) $mql"
     [ "$(cat "$BASE/ea-state" 2>/dev/null)" = "$key" ] && return
     # Compile a copy first, so an EA that does not compile never touches the one in MT5
     mkdir -p "$BASE/build" "$mql/Experts"
@@ -57,7 +60,7 @@ update_ea() {
     else
         echo "BatmanGold EA NOT updated"
     fi
-    echo "$key" > "$BASE/ea-state"        # a failed source is not retried until it changes
+    echo "$key" > "$BASE/ea-state"        # a failure is not retried until the EA or this script changes
 }
 
 update_code
