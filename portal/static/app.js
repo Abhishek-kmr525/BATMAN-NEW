@@ -24,7 +24,13 @@ const signed = (v, suffix = '') => (v == null || isNaN(v)) ? '—' : (v > 0 ? '+
 const cls = (v) => v > 0 ? 'pos' : v < 0 ? 'neg' : '';
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2600); }
-const kpi = (label, value, c = '') => `<div class="kpi"><div class="l">${label}</div><div class="v ${c}">${value}</div></div>`;
+// What each number means, shown small below it
+const KPI_HINT = {
+  'Balance': 'closed trades only', 'Equity': 'with open trades', 'Today': 'since the day started', 'Total': 'since the account started',
+  'Trades today': 'made / allowed', 'Win rate': 'trades that made money', 'Profit factor': 'won ÷ lost, above 1 is good',
+  'Biggest drop': 'from the highest point', 'Worst day': 'biggest loss in one day', 'Average R': 'profit per 1 risked',
+};
+const kpi = (label, value, c = '') => `<div class="kpi"><div class="l">${label}</div><div class="v ${c}">${value}</div>${KPI_HINT[label] ? `<div class="h">${KPI_HINT[label]}</div>` : ''}</div>`;
 
 // ------------------------------------------------------------ vault login
 const vault = { code: '', mode: 'login', first: '', busy: false };
@@ -125,12 +131,15 @@ function go(v) {
   $$('nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === view));
   refresh();
 }
+// a link to one backtest result: the link itself opens the page
+document.addEventListener('click', (e) => { const a = e.target.closest('a[data-run]'); if (a) selectedRun = a.dataset.run; });
 window.addEventListener('hashchange', () => go(location.hash.slice(1)));
 
 // ------------------------------------------------------------ charts
 Chart.defaults.color = '#8a91a6';
 Chart.defaults.font.family = "'Space Grotesk', system-ui";
 const charts = {};
+const shortDate = (t) => t ? new Date(t.slice(0, 10) + 'T12:00').toLocaleDateString([], { day: 'numeric', month: 'short' }) : '';
 function lineChart(id, rows, color, emptyId) {
   const has = rows && rows.length > 1;
   if (emptyId) $('#' + emptyId).classList.toggle('hidden', has);
@@ -152,7 +161,7 @@ function lineChart(id, rows, color, emptyId) {
     options: {
       responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
       plugins: { legend: { display: false }, tooltip: { backgroundColor: '#161a23', borderColor: '#232837', borderWidth: 1 } },
-      scales: { x: { ticks: { maxTicksLimit: 6, maxRotation: 0 }, grid: { display: false } },
+      scales: { x: { ticks: { maxTicksLimit: 5, maxRotation: 0, callback(v) { return shortDate(this.getLabelForValue(v)); } }, grid: { display: false } },
                 y: { grid: { color: '#1a1e2a' }, ticks: { maxTicksLimit: 6 } } },
     },
   });
@@ -162,24 +171,15 @@ function lineChart(id, rows, color, emptyId) {
 function tradesTable(el, trades, limit = 200) {
   const rows = (trades || []).slice(0, limit);
   if (!rows.length) { el.innerHTML = '<tr><td class="none">No trades yet</td></tr>'; return; }
-  el.innerHTML = '<tr><th>#</th><th>Side</th><th>Entry</th><th>Exit</th><th>Lot</th><th>Entry px</th><th>Exit px</th><th>P&amp;L</th><th>R</th><th>Exit</th></tr>' +
-    rows.map((t) => `<tr><td>${esc(t.trade_id)}</td><td class="${t.side === 'long' ? 'side-l' : 'side-s'}">${t.side === 'long' ? '▲ BUY' : '▼ SELL'}</td>
+  el.className = 'trades';
+  el.innerHTML = '<tr><th>Trade</th><th>Result</th><th>Why it closed</th><th>Opened</th><th>Closed</th><th>Lot</th><th>Price in</th><th>Price out</th><th title="Profit compared with the money risked">R</th></tr>' +
+    rows.map((t) => `<tr><td class="${t.side === 'long' ? 'side-l' : 'side-s'}">${t.side === 'long' ? '▲ BUY' : '▼ SELL'}</td>
+      <td class="${cls(+t.pnl)}">${signed(+t.pnl)}</td><td>${esc(exitText(t.exit_reason))}</td>
       <td>${esc((t.entry_time || '').replace('T', ' ').slice(0, 16))}</td><td>${esc((t.exit_time || '').replace('T', ' ').slice(0, 16))}</td>
-      <td>${esc(t.volume)}</td><td>${esc(t.entry_price)}</td><td>${esc(t.exit_price)}</td>
-      <td class="${cls(+t.pnl)}">${signed(+t.pnl)}</td><td class="${cls(+t.r_multiple)}">${signed(+t.r_multiple)}</td><td>${esc(t.exit_reason)}</td></tr>`).join('');
+      <td>${esc(t.volume)}</td><td>${esc(t.entry_price)}</td><td>${esc(t.exit_price)}</td><td class="${cls(+t.r_multiple)}">${signed(+t.r_multiple)}</td></tr>`).join('');
 }
 
 // ------------------------------------------------------------ live helpers
-const STATE_TXT = { running: 'Running', paused: 'Paused', daystop: 'Day stop', hardstop: 'Max-DD stop', stopped: 'Stopped', offline: 'Offline' };
-function liveState(live) {
-  if (!live || !live.found) return 'offline';
-  if (!live.online) return 'offline';
-  return live.status.state;
-}
-function stateTag(el, s) {
-  el.textContent = STATE_TXT[s] || s;
-  el.className = 'tag ' + (s === 'running' ? 'green' : (s === 'paused' || s === 'daystop') ? 'amber' : 'red');
-}
 function riskNumbers(st) {
   const a = st.account, L = st.limits, ib = a.initial_balance || a.balance;
   const dayLossPct = Math.max(0, (a.day_start_balance - a.equity) / ib * 100);
@@ -189,67 +189,46 @@ function riskNumbers(st) {
 function meter(label, used, eaLimit, firmLimit) {
   const max = firmLimit || 1;
   const w = Math.min(100, used / max * 100);
-  return `<div class="meter"><div class="row"><span>${label}</span><span><b>${used.toFixed(2)}%</b> used · EA stop ${eaLimit}% · firm ${firmLimit}%</span></div>
+  return `<div class="meter"><div class="row"><span>${label}</span><span><b>${used.toFixed(2)}%</b> · algo stops at ${eaLimit}% · account lost at ${firmLimit}%</span></div>
     <div class="bar"><div class="fill" style="width:${w}%"></div><div class="mark ea" style="left:${eaLimit / max * 100}%"></div><div class="mark" style="left:calc(100% - 2px)"></div></div></div>`;
 }
-function setConn(live) {
-  const c = $('#connPill'), s = liveState(live);
-  c.className = 'conn ' + (s === 'offline' ? 'off' : 'on');
-  c.querySelector('span').textContent = s === 'offline' ? (live && live.found ? 'EA offline' : 'EA not found') : 'EA connected';
-}
-
 // ------------------------------------------------------------ views
-async function renderDashboard() {
-  const [ov, eq, tr] = await Promise.all([api('/api/overview'), api('/api/live/equity'), api('/api/live/trades')]);
-  const o = ov.body, live = o.live; setConn(live);
-  const s = liveState(live); stateTag($('#dLiveState'), s);
+async function renderDashboard(live, tester) {
+  const [ov, eq, tr, bt] = await Promise.all([api('/api/overview'), api('/api/live/equity'), api('/api/live/trades'), api('/api/backtests')]);
+  const o = ov.body, b = o.latest_backtest;
+  renderNow(live, tester, b);
+  renderHappened(live, tester, tr.body.trades, bt.body);
 
   if (live.found && live.status) {
     const st = live.status, a = st.account, rn = riskNumbers(st), cur = a.currency === 'USD' ? '$' : '';
     $('#dLiveKpis').innerHTML =
-      kpi('Balance', money(a.balance, cur)) + kpi('Equity', money(a.equity, cur), 'gold') +
-      kpi('Today P&L', signed(rn.dayPnl), cls(rn.dayPnl)) + kpi('Total P&L', signed(rn.totalPnl), cls(rn.totalPnl)) +
+      kpi('Balance', money(a.balance, cur)) + kpi('Equity', money(a.equity, cur)) +
+      kpi('Today', signedMoney(rn.dayPnl, cur), cls(rn.dayPnl)) + kpi('Total', signedMoney(rn.totalPnl, cur), cls(rn.totalPnl)) +
       kpi('Trades today', `${st.trades_today} / ${rn.L.max_trades_day}`) + kpi('Win rate', o.live_stats.trades ? o.live_stats.win_rate + '%' : '—');
-    $('#dLiveMeters').innerHTML = meter('Daily loss', rn.dayLossPct, rn.L.ea_daily_stop_pct, rn.L.firm_daily_pct) +
-      meter('Total drawdown', rn.ddPct, rn.L.ea_max_stop_pct, rn.L.firm_max_pct);
+    $('#dLiveMeters').innerHTML = meter('Loss today', rn.dayLossPct, rn.L.ea_daily_stop_pct, rn.L.firm_daily_pct) +
+      meter('Loss in total', rn.ddPct, rn.L.ea_max_stop_pct, rn.L.firm_max_pct);
   } else {
-    $('#dLiveKpis').innerHTML = kpi('Balance', '—') + kpi('Equity', '—') + kpi('Today P&L', '—');
-    $('#dLiveMeters').innerHTML = `<div class="bt-meta">Attach <b>BatmanGold</b> to the XAUUSD chart and turn on <b>Algo Trading</b>.${live.data_dir ? '<br>Looking in: ' + esc(live.data_dir) : ''}</div>`;
+    $('#dLiveKpis').innerHTML = kpi('Balance', '—') + kpi('Equity', '—') + kpi('Today', '—');
+    $('#dLiveMeters').innerHTML = `<div class="bt-meta">The numbers appear when MT5 is connected.${live.data_dir ? '<br>Looking in: ' + esc(live.data_dir) : ''}</div>`;
   }
-
-  const b = o.latest_backtest;
-  if (b) {
-    const m = b.metrics || {}, pc = b.prop_check || {};
-    const t = $('#dBtState'); t.textContent = pc.passed ? 'Rules passed' : 'Rule breach'; t.className = 'tag ' + (pc.passed ? 'green' : 'red');
-    $('#dBtKpis').innerHTML = kpi('Net P&L', signed(m.net_profit), cls(m.net_profit)) + kpi('Return', signed(m.net_profit_pct, '%'), cls(m.net_profit_pct)) +
-      kpi('Trades', m.trades ?? '—') + kpi('Win rate', (m.win_rate ?? 0) + '%') + kpi('Profit factor', m.profit_factor ?? '—') + kpi('Max DD', (m.max_drawdown_pct ?? 0) + '%', 'neg');
-    $('#dBtMeta').innerHTML = `<b>${esc((b.symbols || []).join(', '))}</b> · ${esc(b.period?.from)} → ${esc(b.period?.to)} · ${esc(stratName(b))} · ` +
-      `target ${pc.profit_target_reached ? '<span class="pos">reached</span>' : 'not reached'} · <a href="#backtest" style="color:var(--violet)">all ${o.backtest_count} runs →</a>`;
-    const d = await api('/api/backtests/' + encodeURIComponent(b._id));
-    lineChart('cBtEq', d.body.equity, '#a78bfa', 'eBtEq');
-  } else {
-    $('#dBtState').textContent = 'None'; $('#dBtState').className = 'tag';
-    $('#dBtKpis').innerHTML = kpi('Net P&L', '—') + kpi('Trades', '—') + kpi('Max DD', '—');
-    $('#dBtMeta').textContent = 'No backtest yet. Run one from the MT5 Strategy Tester.';
-    lineChart('cBtEq', [], '#a78bfa', 'eBtEq');
-  }
+  lineChart('cBtEq', b ? (await api('/api/backtests/' + encodeURIComponent(b._id))).body.equity : [], '#a78bfa', 'eBtEq');
   lineChart('cLiveEq', eq.body, '#22d38a', 'eLiveEq');
   tradesTable($('#dTrades'), tr.body.trades, 10);
 }
 
-async function renderLive() {
-  const [lv, tr] = await Promise.all([api('/api/live'), api('/api/live/trades')]);
-  const live = lv.body; setConn(live);
-  const s = liveState(live);
-  $('#stateOrb').className = 'state-orb ' + s;
-  $('#stateTxt').textContent = STATE_TXT[s] || s;
+async function renderLive(live, tester) {
+  const tr = await api('/api/live/trades');
+  const now = describeLive(live, tester);
+  $('#stateOrb').className = 'state-orb ' + now.tone;
+  $('#stateTxt').textContent = now.short;
+  $('#liveNow').innerHTML = `<b>${now.title}</b><span>${now.text}</span>`;
 
   if (live.found && live.status) {
     const st = live.status, a = st.account, rn = riskNumbers(st), cur = a.currency === 'USD' ? '$' : '';
     $('#liveLine').innerHTML = `<b>${esc(st.symbol)}</b> · ${esc(st.timeframe.replace('PERIOD_', ''))} · account ${esc(a.login)} @ ${esc(a.server)}` +
-      (st.block_reason ? ` · <span style="color:var(--amber)">${esc(st.block_reason)}</span>` : '');
+      (st.block_reason ? ` · <span style="color:var(--amber)">last block: ${esc(st.block_reason)}</span>` : '');
     const ch = [
-      [live.online, live.online ? 'EA sending data' : `No update for ${Math.round(live.age_sec)}s`],
+      [live.online, live.online ? 'MT5 is connected' : `No update for ${Math.round(live.age_sec)}s`],
       [st.algo_trading_on, st.algo_trading_on ? 'Algo Trading ON' : 'Algo Trading OFF in MT5'],
       [!st.block_reason, 'Last signal: ' + st.last_signal, true],
       [true, 'Session ' + st.limits.session + ' (server)'],
@@ -257,24 +236,24 @@ async function renderLive() {
       [st.trades_today < st.limits.max_trades_day, `Trades today ${st.trades_today}/${st.limits.max_trades_day}`, true],
     ];
     $('#checks').innerHTML = ch.map(([ok, t, soft]) => `<li class="${ok ? 'ok' : soft ? 'warn' : 'bad'}">${esc(t)}</li>`).join('');
-    $('#liveKpis').innerHTML = kpi('Balance', money(a.balance, cur)) + kpi('Equity', money(a.equity, cur), 'gold') +
-      kpi('Today P&L', signed(rn.dayPnl), cls(rn.dayPnl)) + kpi('Daily loss used', rn.dayLossPct.toFixed(2) + '%', rn.dayLossPct > 0 ? 'neg' : '') +
-      kpi('Drawdown', rn.ddPct.toFixed(2) + '%', rn.ddPct > 0 ? 'neg' : '') + kpi('Open', st.positions.length);
+    $('#liveKpis').innerHTML = kpi('Balance', money(a.balance, cur)) + kpi('Equity', money(a.equity, cur)) +
+      kpi('Today', signedMoney(rn.dayPnl, cur), cls(rn.dayPnl)) + kpi('Loss today', rn.dayLossPct.toFixed(2) + '%', rn.dayLossPct > 0 ? 'neg' : '') +
+      kpi('Loss in total', rn.ddPct.toFixed(2) + '%', rn.ddPct > 0 ? 'neg' : '') + kpi('Open trades', st.positions.length);
     const P = st.positions;
     $('#posTable').innerHTML = P.length ? '<tr><th>Ticket</th><th>Side</th><th>Lot</th><th>Open</th><th>SL</th><th>TP</th><th>P&amp;L</th></tr>' +
       P.map((p) => `<tr><td>${p.ticket}</td><td class="${p.side === 'long' ? 'side-l' : 'side-s'}">${p.side === 'long' ? '▲ BUY' : '▼ SELL'}</td><td>${p.volume}</td><td>${p.open_price}</td><td>${p.sl}</td><td>${p.tp}</td><td class="${cls(p.profit)}">${signed(p.profit)}</td></tr>`).join('')
-      : '<tr><td class="none">No open positions</td></tr>';
+      : '<tr><td class="none">No open trades</td></tr>';
     const con = $('#console'); const atBottom = con.scrollTop + con.clientHeight >= con.scrollHeight - 10;
     con.textContent = (st.log || []).join('\n') || 'No log yet';
     if (atBottom) con.scrollTop = con.scrollHeight;
   } else {
-    $('#liveLine').innerHTML = 'EA not found. Attach <b>BatmanGold</b> to the XAUUSD chart in MT5 and turn on Algo Trading.';
-    $('#checks').innerHTML = `<li class="bad">No data from EA</li>` + (live.data_dir
+    $('#liveLine').innerHTML = '';
+    $('#checks').innerHTML = `<li class="bad">No data from MT5</li>` + (live.data_dir
       ? `<li title="${esc(live.data_dir)}">Looking in …/${esc(live.data_dir.split(/[\\/]/).slice(-3).join('/'))}</li>` : '<li class="bad">MT5 data folder not found</li>');
     $('#liveKpis').innerHTML = ''; $('#posTable').innerHTML = '<tr><td class="none">—</td></tr>'; $('#console').textContent = '';
   }
   const S = tr.body.stats;
-  $('#liveStatsLine').textContent = S.trades ? `${S.trades} trades · net ${signed(S.net_profit)} · win ${S.win_rate}% · PF ${S.profit_factor}` : '';
+  $('#liveStatsLine').textContent = S.trades ? `${S.trades} trades · net ${signed(S.net_profit)} · win ${S.win_rate}% · profit factor ${S.profit_factor}` : '';
   tradesTable($('#liveTrades'), tr.body.trades);
 }
 
@@ -302,8 +281,8 @@ async function renderBacktest() {
   $('#runList').innerHTML = runsCache.map((x) => {
     const m = x.metrics || {}, pc = x.prop_check || {};
     return `<div class="run ${x._id === selectedRun ? 'active' : ''}" data-id="${esc(x._id)}">
-      <div class="t"><span><span class="tfb">${esc(runTf(x))}</span>${esc(x.period?.from)} → ${esc(x.period?.to)}</span><span class="${cls(m.net_profit)}">${signed(m.net_profit_pct, '%')}</span></div>
-      <div class="m">${esc((x.symbols || []).join(','))} · ${esc(stratName(x))} · ${m.trades ?? 0} tr · ${pc.passed ? '✓ rules' : '✕ breach'}</div></div>`;
+      <div class="t"><span><span class="tfb">${esc(runTf(x))}</span>${esc(stratName(x))}</span><span class="${cls(m.net_profit)}">${signed(m.net_profit_pct, '%')}</span></div>
+      <div class="m">${esc((x.symbols || []).join(','))} · ${esc(x.period?.from)} → ${esc(x.period?.to)}<br>${plural(m.trades ?? 0, 'trade')} · ${pc.passed ? '✓ limits kept' : '✕ limits broken'}</div></div>`;
   }).join('');
   await renderRun(selectedRun);
 }
@@ -317,23 +296,24 @@ async function renderRun(id) {
   lastRunRendered = id;
   const run = d.run, m = run.metrics || {}, pc = run.prop_check || {}, pr = run.prop_rules || {}, sp = run.strategy?.params || {};
   const rule = (ok, t) => `<span class="tag ${ok ? 'green' : 'red'}">${ok ? '✓' : '✕'} ${esc(t)}</span>`;
-  const breaches = pc.breaches || [];
+  const breaches = pc.breaches || [], v = verdict(run);
   $('#btDetail').innerHTML = `
-    <div class="panel"><div class="panel-h"><h2><span class="dot bt"></span>${esc(run.run_id || run._id)}</h2><span class="tag ${pc.passed ? 'green' : 'red'}">${pc.passed ? 'Rules passed' : 'Rule breach'}</span></div>
+    <div class="panel"><div class="panel-h"><h2><span class="dot bt"></span>${esc(stratName(run))} on ${esc(runTf(run))}</h2><span class="sub">${esc(run.period?.from)} → ${esc(run.period?.to)}</span></div>
+      <div class="verdict ${v.tone}"><b>${v.title}</b><span>${v.text}</span></div>
       <div class="kpis wide">
-        ${kpi('Net P&L', signed(m.net_profit), cls(m.net_profit))}${kpi('Return', signed(m.net_profit_pct, '%'), cls(m.net_profit_pct))}
-        ${kpi('Trades', m.trades ?? 0)}${kpi('Win rate', (m.win_rate ?? 0) + '%')}${kpi('Profit factor', m.profit_factor ?? '—')}${kpi('Avg R', signed(m.avg_r))}
-        ${kpi('Max DD', (m.max_drawdown_pct ?? 0) + '%', 'neg')}${kpi('Worst day', (m.worst_day_pct ?? 0) + '%', 'neg')}${kpi('Trades/day', m.avg_trades_per_day ?? '—')}
-        ${kpi('Avg win', signed(d.stats.avg_win), 'pos')}${kpi('Avg loss', signed(-d.stats.avg_loss), 'neg')}${kpi('Start bal', Number(run.initial_balance || 0).toLocaleString('en-US'))}
+        ${kpi('Profit', signedMoney(m.net_profit), cls(m.net_profit))}${kpi('Return', signed(m.net_profit_pct, '%'), cls(m.net_profit_pct))}
+        ${kpi('Trades', m.trades ?? 0)}${kpi('Win rate', (m.win_rate ?? 0) + '%')}${kpi('Profit factor', m.profit_factor ?? '—')}${kpi('Average R', signed(m.avg_r))}
+        ${kpi('Biggest drop', (m.max_drawdown_pct ?? 0) + '%', 'neg')}${kpi('Worst day', (m.worst_day_pct ?? 0) + '%', 'neg')}${kpi('Trades a day', m.avg_trades_per_day ?? '—')}
+        ${kpi('Average win', signedMoney(d.stats.avg_win), 'pos')}${kpi('Average loss', signedMoney(-d.stats.avg_loss), 'neg')}${kpi('Started with', money(run.initial_balance, '$'))}
       </div>
       <div class="rules" style="margin-top:14px">
-        ${rule(!breaches.some((b) => b.rule === 'max_daily_loss'), `Daily loss < ${pr.max_daily_loss_pct}%`)}
-        ${rule(!breaches.some((b) => b.rule === 'max_total_loss'), `Total loss < ${pr.max_drawdown_pct}%`)}
-        ${rule(!!pc.profit_target_reached, `Target ${pr.profit_target_pct ?? ''}%`)}
-        ${run.saved_strategy ? `<span class="tag amber">${esc(stratName(run))}</span>` : ''}
+        ${rule(!breaches.some((b) => b.rule === 'max_daily_loss'), `Loss in a day under ${pr.max_daily_loss_pct}%`)}
+        ${rule(!breaches.some((b) => b.rule === 'max_total_loss'), `Total loss under ${pr.max_drawdown_pct}%`)}
+        ${rule(!!pc.profit_target_reached, `Profit target ${pr.profit_target_pct ?? ''}%`)}
         <span class="tag">${esc(sp.timeframe || '')} · ${esc(rulesText(sp))}</span>
+        <span class="sub">${esc(run.run_id || run._id)}</span>
       </div>
-      ${breaches.length ? `<div class="bt-meta">Breaches: ${breaches.map((b) => `${esc(b.rule)} on ${esc(b.date)} (${b.value}%)`).join(' · ')}</div>` : ''}
+      ${breaches.length ? `<div class="bt-meta">Limits broken: ${breaches.map((b) => `${esc({ max_daily_loss: 'daily loss', max_total_loss: 'total loss' }[b.rule] || b.rule)} on ${esc(b.date)} (${b.value}%)`).join(' · ')}</div>` : ''}
     </div>
     <div class="panel"><div class="panel-h"><h3>Equity curve</h3></div><div class="chart" style="height:300px"><canvas id="cRunEq"></canvas></div></div>
     <div class="panel"><div class="panel-h"><h3>Trades</h3></div><div class="table-wrap tall"><table id="runTrades"></table></div></div>`;
@@ -384,7 +364,8 @@ async function renderJobs() {
   const active = r.jobs.filter((j) => ['running', 'queued'].includes(j.status)).length;
   // steps can take only a few seconds, so look more often than the rest of the page while something runs
   if ((active || r.reopen === 'running') && view === 'backtest' && pollH) jobsTimer = setTimeout(renderJobs, 1000);
-  $('#pipeHead').classList.toggle('hidden', !r.jobs.length);
+  $('#pipePanel').classList.toggle('hidden', !r.jobs.length);
+  $('#pipePanel').classList.toggle('first', active > 0 || r.reopen === 'running');   // what runs now goes above the form
   $('#pipeSub').textContent = active ? `${active} to go` : 'nothing running';
   const rows = r.jobs.map((j, i) => {
     const open = i < active || j.status === 'failed' || (i === active && j.status === 'done');   // older results stay one line
@@ -410,6 +391,8 @@ $('#jobList').addEventListener('click', async (e) => {
     renderJobs();
   }
 });
+// a wrong value inside the folded part would block Run without a word
+$('#btForm').addEventListener('invalid', () => { $('#moreSet').open = true; }, true);
 $('#btForm').addEventListener('input', () => { btTouched = Date.now(); });
 $('#btForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -431,7 +414,7 @@ $('#btForm').addEventListener('submit', async (e) => {
     toast(r.ok ? `Queued ${tfs.length} run${tfs.length > 1 ? 's' : ''}: ${tfs.join(', ')}` : (r.body && r.body.error) || 'Failed');
     if (r.ok) btTouched = 0;
     await renderJobs();
-    if (r.ok) $('#pipeHead').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (r.ok) $('#pipePanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } finally { $('#runBtn').disabled = false; }
 });
 
@@ -455,7 +438,7 @@ async function renderStrategies() {
       <div class="rules"><span class="tag">${esc(s.symbol)}</span>${s.timeframes.map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</div>
       <div class="bt-meta"><b>${esc(rulesText(p))}</b> · <b>${lot}</b><br>
         max <b>${p.max_trades_day}</b> trades a day · <b>${p.start_hour}:00–${p.end_hour}:00</b> · daily stop <b>${p.daily_stop_pct}%</b></div>
-      <div class="st-result">${r ? `Last backtest (${esc(runTf(r))}, v${r.saved_strategy.version}): <b class="${cls(m.net_profit)}">${signed(m.net_profit_pct, '%')}</b> · ${m.trades ?? 0} trades · ${r.prop_check?.passed ? '✓ rules' : '✕ breach'}
+      <div class="st-result">${r ? `Last backtest (${esc(runTf(r))}, v${r.saved_strategy.version}): <b class="${cls(m.net_profit)}">${signed(m.net_profit_pct, '%')}</b> · ${m.trades ?? 0} trades · ${r.prop_check?.passed ? '✓ limits kept' : '✕ limits broken'}
         · <a data-act="result" data-run="${esc(r._id)}" href="#backtest">view →</a> <span class="sub">${s.run_count} in total</span>` : '<span class="sub">Not tested yet</span>'}</div>
       <div class="st-actions" data-id="${esc(s.id)}">
         <button class="btn go small" data-act="test">▶ Start backtest</button><button class="btn small" data-act="edit">Edit</button>
@@ -518,7 +501,7 @@ $('#stForm').addEventListener('submit', async (e) => {
 });
 $('#stList').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-act]'); if (!b) return;
-  if (b.dataset.act === 'result') { selectedRun = b.dataset.run; return; }          // the link itself opens the page
+  if (b.dataset.act === 'result') return;
   const s = strat.list.find((x) => x.id === b.parentElement.dataset.id); if (!s) return;
   if (b.dataset.act === 'edit') openStrategyForm(s.id, s);
   if (b.dataset.act === 'copy') openStrategyForm(null, s);
@@ -562,9 +545,10 @@ async function refresh() {
   // the portal was updated while this page was open: load the new page, unless something is being filled in
   if (outdated && Date.now() - btTouched > 120000 && $('#stForm').classList.contains('hidden')) return location.reload();
   try {
-    if (view === 'strategies' || view === 'backtest') setConn((await api('/api/live')).body);
-    if (view === 'dashboard') await renderDashboard();
-    else if (view === 'live') await renderLive();
+    const [live, tester] = (await Promise.all([api('/api/live'), api('/api/tester/jobs')])).map((r) => r.body);
+    renderMenuState(live, tester);
+    if (view === 'dashboard') await renderDashboard(live, tester);
+    else if (view === 'live') await renderLive(live, tester);
     else if (view === 'strategies') await renderStrategies();
     else await renderBacktest();
   } catch (e) { if (e.message !== 'auth') console.error(e); }
@@ -573,7 +557,7 @@ async function refresh() {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && pollH) refresh(); });
 function startPolling() { stopPolling(); pollH = setInterval(refresh, 3000); }
 function stopPolling() { if (pollH) clearInterval(pollH); pollH = null; }
-setInterval(() => { $('#clock').textContent = new Date().toLocaleString(); }, 1000);
+setInterval(() => { $('#clock').textContent = new Date().toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); }, 1000);
 
 function startApp() {
   $('#app').classList.remove('hidden');

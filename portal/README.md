@@ -3,8 +3,8 @@
 Local web portal for the BatmanGold EA. Runs on the same Mac/PC as MetaTrader 5.
 
 - **Vault login** – 4-digit passcode on a safe-style keypad. First visit asks you to set it.
-- **Dashboard** – live account and the latest backtest side by side (KPIs, daily-loss and drawdown meters, equity curves, recent trades).
-- **Live Algo** – EA state, Algo Trading check, open positions, EA log, closed trades, and Pause / Resume / Close all buttons.
+- **Home** – says in plain words what live trading and the backtest are doing right now and how the latest backtest ended, then the account, what happened lately, equity curves and recent trades. The live state and the % of a running backtest also show in the menu on every page.
+- **Live** – EA state, Algo Trading check, open positions, EA log, closed trades, and Pause / Resume / Close all buttons.
 - **Strategies** – save, edit, duplicate and delete strategies, and start a backtest from any of them.
 - **Backtest** – every MT5 Strategy Tester run of the EA, with metrics, prop-rule pass/fail, equity curve and trade list.
 
@@ -59,8 +59,8 @@ Every backtest runs in MT5's own Strategy Tester on MT5's own history (the broke
 **From the portal:** Backtest → **New backtest**
 1. Strategy, then symbol (default `XAUUSD`; use your broker's exact name, e.g. with a suffix).
 2. One or more timeframes (M1 … D1). Each one becomes its own run, and they run one after another.
-3. From / To dates (default: the last year up to today), model (default *Every tick based on real ticks*; *1-minute OHLC* is much faster), deposit and leverage.
-4. **Run backtest**. The **Pipeline** below the form shows each step of the running job (request received, close MT5, load prices, test, save) and its time, with the % tested, the simulated date, trades so far and the time left. Runs that wait are listed below it in the order they will run. The **×** of a row removes a finished or waiting run from the list and stops a running one; saved results stay under **Runs**. When a run is done, *view result →* opens it.
+3. From / To dates (default: the last year up to today), and under **More settings** the price model (default *Every tick based on real ticks*; *1-minute OHLC* is much faster), deposit and leverage.
+4. **Run backtest**. The **Progress** box moves above the form and shows each step of the running job (request received, close MT5, load prices, test, save) and its time, with the % tested, the simulated date, trades so far and the time left. Runs that wait are listed below it in the order they will run. The **×** of a row removes a finished or waiting run from the list and stops a running one; saved results stay under **Results**. When a run is done, *view result →* opens it.
 
 The portal writes a tester `.ini` and starts `terminal64.exe /config:<ini>` (through MT5's wine on macOS), with `ShutdownTerminal=1`. MT5 allows only one copy at a time, so **MT5 must be closed** for a portal run. Either close it yourself, or tick **Close MT5 during the run and reopen it after**. If MT5 is open and the box is not ticked, the portal asks first. On the Linux server MT5 is always open, so there every run closes and reopens it without the box. A live EA on a chart stops while MT5 is closed.
 
