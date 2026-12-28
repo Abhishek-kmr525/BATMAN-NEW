@@ -107,6 +107,7 @@ FIELDS = [
     dict(key="start_hour", input="InpStartHour", group="Session (server time)", label="Start hour", type="int", default=9, min=0, max=23),
     dict(key="end_hour", input="InpEndHour", group="Session (server time)", label="End hour", type="int", default=20, min=1, max=24),
     dict(key="friday_close_hour", input="InpFridayCloseHour", group="Session (server time)", label="Friday close hour", type="int", default=21, min=0, max=24),
+    dict(key="save_prices", input="InpSavePrices", group="Backtest", label="Save the prices of a test for analysis", type="bool", default=False),
 ]
 DEFAULT_PARAMS = {f["key"]: f["default"] for f in FIELDS}
 

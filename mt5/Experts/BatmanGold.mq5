@@ -24,6 +24,8 @@
 //|   results/<run_id>/  - one folder per Strategy Tester run, in    |
 //|                        the format of docs/DATA_FORMATS.md        |
 //|   progress/<tag>.json - how far a portal backtest is (tester)    |
+//|   prices/<symbol>.csv - 15-second prices of a backtest, only     |
+//|                        with InpSavePrices, replaced by each run  |
 //+------------------------------------------------------------------+
 #property copyright "BATMAN-NEW"
 #property version   "1.00"
@@ -110,6 +112,7 @@ input int             InpFridayCloseHour = 21;     // Friday: close everything f
 input group "System"
 input long            InpMagic       = 770077;     // Magic number
 input string          InpFolder      = "batman";   // Folder inside MT5 Common\Files
+input bool            InpSavePrices  = false;      // Backtest only: save its prices for analysis
 input string          InpRunTag      = "";         // Backtest tag (set by the portal; leave empty)
 
 //--- Globals
@@ -174,6 +177,9 @@ int      btDays     = 0;
 datetime btFirstTime = 0;
 ulong    btProgressAt = 0;   // real time of the last progress write, microseconds
 bool     btTargetHit = false;
+int      btPrices   = INVALID_HANDLE;                    // prices/<symbol>.csv
+long     btSlot     = 0;                                 // 15-second slot being collected
+double   btO = 0, btH = 0, btL = 0, btC = 0, btSpread = 0; // its bid prices and widest spread
 
 //+------------------------------------------------------------------+
 //| Helpers                                                          |
@@ -376,6 +382,14 @@ int OnInit()
      {
       btPeakEq = initBal;
       btFirstTime = TimeCurrent();
+      if(InpSavePrices && !MQLInfoInteger(MQL_OPTIMIZATION))
+        {
+         FolderCreate(InpFolder, FILE_COMMON);
+         FolderCreate(InpFolder + "\\prices", FILE_COMMON);
+         btPrices = FileOpen(InpFolder + "\\prices\\" + _Symbol + ".csv", FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON);
+         if(btPrices == INVALID_HANDLE) Log("Cannot save prices, error " + (string)GetLastError());
+         else FileWriteString(btPrices, "time,open,high,low,close,spread\n");
+        }
      }
 
    aiDir = 0; aiId = ""; aiState = ""; aiNote = "";    // kept by MT5 when only the account or chart changes
@@ -390,13 +404,30 @@ void OnDeinit(const int reason)
   {
    EventKillTimer();
    if(reason == REASON_INITFAILED) return;             // nothing ran, so there is nothing to write
-   if(isTester) WriteBacktest();
+   if(isTester) { SavePrices(true); WriteBacktest(); }
    else
      {
       Log("Stopped (reason " + (string)reason + ")");
       WriteStatus(true);
      }
    IndicatorRelease(hFast); IndicatorRelease(hSlow); IndicatorRelease(hATR); IndicatorRelease(hBasis);
+  }
+
+//--- One row per 15 seconds with ticks: server time (unix), bid open/high/low/close, widest spread
+void SavePrices(const bool finish = false)
+  {
+   if(btPrices == INVALID_HANDLE) return;
+   long slot = (long)TimeCurrent() / 15;
+   if(btSlot != 0 && (finish || slot != btSlot))
+     {
+      FileWriteString(btPrices, (string)(btSlot * 15) + "," + DoubleToString(btO, _Digits) + "," + DoubleToString(btH, _Digits) + "," +
+                      DoubleToString(btL, _Digits) + "," + DoubleToString(btC, _Digits) + "," + DoubleToString(btSpread, _Digits) + "\n");
+      btSlot = 0;
+     }
+   if(finish) { FileClose(btPrices); btPrices = INVALID_HANDLE; return; }
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), spread = SymbolInfoDouble(_Symbol, SYMBOL_ASK) - bid;
+   if(btSlot == 0) { btSlot = slot; btO = btH = btL = bid; btSpread = spread; }
+   btH = MathMax(btH, bid); btL = MathMin(btL, bid); btC = bid; btSpread = MathMax(btSpread, spread);
   }
 
 //+------------------------------------------------------------------+
@@ -686,15 +717,23 @@ string ScalperOpen(const int dir, const Basket &b)
    if(perLot <= 0 || !OrderCalcMargin(dir > 0 ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, _Symbol, 1.0, price, margin) || margin <= 0)
       return "cannot compute risk or margin";
 
-   double active = ActiveCapital(), eq = AccountInfoDouble(ACCOUNT_EQUITY);
+   double active = ActiveCapital(), eq = AccountInfoDouble(ACCOUNT_EQUITY), vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
    double basketRoom = MathMin(active * InpScStopPct, AccountInfoDouble(ACCOUNT_BALANCE) * InpMaxRiskPct) / 100.0 - b.stopRisk;
    double dayRoom    = initBal * InpDailyStopPct / 100.0 - (dayStartBal - eq) - b.openRisk;
    double totalRoom  = eq - initBal * (1.0 - InpMaxStopPct / 100.0) - b.openRisk;
+   if(b.count == 0 && totalRoom < vmin * perLot)
+     {
+      // Not even the smallest trade fits above the total stop, so the EA is finished: say so instead of skipping forever
+      hardStop = true;
+      if(!isTester) GlobalVariableSet("BATMAN_HARDSTOP_" + (string)AccountInfoInteger(ACCOUNT_LOGIN), 1);
+      blockReason = "Max drawdown stop (" + DoubleToString(InpMaxStopPct, 1) + "%): no room left for the smallest trade";
+      Log(blockReason + " - EA stopped");
+      return "max drawdown stop";
+     }
    double maxByRisk  = MathMin(basketRoom, MathMin(dayRoom, totalRoom)) / perLot;
    double maxLots    = MathMin(maxByRisk, MathMin(active * InpScBasketPct / 100.0 / margin, InpMaxLot) - b.lots);
 
    // The entry size is often below the smallest lot on a small account. Use the smallest lot then, if it fits the limits.
-   double vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
    double lots = NormalizeLot(MathMin(maxLots, MathMax(vmin, active * InpScEntryPct / 100.0 / margin)));
    if(lots <= 0) return "no risk or margin room left for the smallest lot";
 
@@ -859,6 +898,7 @@ void WriteMarket()
 //+------------------------------------------------------------------+
 void OnTick()
   {
+   SavePrices();
    CheckGuards();
    CheckIdea();
 

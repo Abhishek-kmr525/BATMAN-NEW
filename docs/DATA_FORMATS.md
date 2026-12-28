@@ -51,6 +51,16 @@ results/
 | exit_reason | string | `tp`, `sl`, `time`, `rule`, `signal` |
 | entry_reason | string | short text from strategy |
 
+## `prices/<symbol>.csv`
+
+Written by a backtest only when the strategy's *Save the prices of a test for analysis* is on. Each such run replaces it. One row per 15 seconds that had a tick.
+
+| column | description |
+|---|---|
+| time | server time, unix seconds, start of the 15 seconds |
+| open / high / low / close | bid prices |
+| spread | widest spread in the slot, in price units |
+
 ## 4. `equity.csv`
 
 | column | description |
