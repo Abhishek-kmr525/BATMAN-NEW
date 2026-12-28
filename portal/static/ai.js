@@ -10,7 +10,7 @@ const AI_RESULT = { waiting: 'Waiting for the entry price', open: 'Entry reached
 const AI_EA = { sent: 'Sent to MT5', waiting: 'MT5 waits for the entry price', traded: 'Traded on the demo account', cancelled: 'Not traded' };
 const aiTime = (t) => new Date(t * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 let aiState = null, aiKeysHtml = '';
-const aiTyping = () => $$('#aiKeys input').some((i) => i.value) || $('#aiKeys').contains(document.activeElement);
+const aiTyping = () => $$('#aiKeys input[name=key]').some((i) => i.value) || $('#aiKeys').contains(document.activeElement);
 
 function aiIdeaHtml(i) {
   const [side, tone] = AI_SIDE[i.decision], list = (t, v) => v.length ? `<div><h3>${t}</h3><ul>${v.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '';
@@ -25,6 +25,25 @@ function aiIdeaHtml(i) {
     <div class="sub">${i.news ? `News for gold: ${esc(i.news.bias)}. ${esc(i.news.summary)}` : i.headlines ? `${plural(i.headlines, 'headline')} used.` : 'No news was used, only prices.'}${i.note ? ' ' + esc(i.note) : ''}</div>`;
 }
 
+// One bar for each key: how much is used and how much is left
+function aiUsageHtml(s) {
+  const rows = ['research', 'news'].filter((n) => s.jobs[n].usage && !s.jobs[n].shares).map((n) => {
+    const j = s.jobs[n], u = j.usage, p = s.providers[j.provider], both = Object.values(s.jobs).some((o) => o.shares === n);
+    const money = u.kind === 'money', show = (v) => money ? '$' + (v && v < 0.01 ? v.toFixed(4) : v.toFixed(2)) : v;
+    const left = u.limit == null ? null : Math.max(0, u.limit - u.used), pct = u.limit ? Math.min(100, u.used / u.limit * 100) : 0;
+    const what = money ? 'of your credit' : 'requests today';
+    const note = money ? (u.empty ? 'OpenAI says the credit is used up. Add credit there, then type the new total below.'
+        : u.unpriced ? 'The price of this model is not known here, so its use is not counted.' : 'Estimate: only what BATMAN used. OpenAI does not tell the real balance.')
+      : `Starts again ${aiTime(u.reset_at)}. ` + (u.limit == null ? 'The limit of this model is not known.' : u.estimate ? 'The limit is an estimate for the free plan. Only what BATMAN used is counted.' : 'Google named this limit. Only what BATMAN used is counted.');
+    return `<div class="ai-use ${pct >= 90 ? 'full' : pct >= 70 ? 'high' : ''}"><div class="row"><span><b>${esc(p.label)}</b> · ${both ? 'Research and news' : esc(j.label)} · ${esc(j.model)}</span>
+      <span>${left == null ? '' : `<b>${show(left)} left</b>`}</span></div>
+      <div class="bar" role="progressbar" aria-label="${esc(j.label)}: limit used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><i style="width:${pct}%"></i></div>
+      <div class="row sub"><span>${show(u.used)}${u.limit == null ? '' : ' of ' + show(u.limit)} ${what} used${u.limit ? ` (${pct > 0 && pct < 1 ? 'under 1' : Math.round(pct)}%)` : ''}</span><a href="${esc(p.usage_url)}" target="_blank" rel="noopener">Real numbers →</a></div>
+      <p class="sub">${note}</p></div>`;
+  });
+  return rows.join('');
+}
+
 function aiKeyForm(name, j, providers) {
   const p = providers[j.provider || (name === 'news' ? 'gemini' : 'openai')];
   // method=post: if the script ever fails, the browser must not put the key into the address
@@ -34,6 +53,7 @@ function aiKeyForm(name, j, providers) {
     <div class="btform">
       <label class="span2">Service<select name="provider">${Object.entries(providers).map(([id, x]) => `<option value="${id}" ${x === p ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></label>
       ${j.has_key ? `<label class="span2" data-model>Model<select name="model">${j.models.map((m) => `<option ${m === j.model ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>` : ''}
+      ${j.usage?.kind === 'money' ? `<label class="span2" data-model>Credit you added in total ($)<input name="credit" type="number" min="1" max="10000" step="0.01" value="${j.usage.limit}" required></label>` : ''}
       <label class="all">API key<input name="key" type="password" maxlength="300" autocomplete="new-password" spellcheck="false" placeholder="${j.has_key ? 'Saved. Paste a new key to change it.' : 'Paste the key here'}"></label>
     </div>
     <p class="sub" data-cost></p>
@@ -44,7 +64,10 @@ function aiKeyForm(name, j, providers) {
 function aiSyncForm(form) {
   const id = form.provider.value, p = aiState.providers[id];
   form.querySelector('[data-cost]').innerHTML = `${esc(p.cost)} <a href="${esc(p.key_url)}" target="_blank" rel="noopener">Get a key →</a>`;
-  form.querySelector('[data-model]')?.classList.toggle('hidden', id !== aiState.jobs[form.dataset.job].provider);
+  form.querySelectorAll('[data-model]').forEach((el) => {
+    const off = id !== aiState.jobs[form.dataset.job].provider;
+    el.classList.toggle('hidden', off); el.querySelector('input,select').disabled = off;
+  });
 }
 
 async function renderAi() {
@@ -63,6 +86,9 @@ async function renderAi() {
   $('#aiList').innerHTML = older.length ? '<tr><th>Time</th><th>Idea</th><th>Entry</th><th>Stop</th><th>Target</th><th>On the chart</th><th>MT5</th></tr>' + older.map((i) =>
     `<tr title="${esc(i.summary)}"><td>${aiTime(i.at)}</td><td class="${{ buy: 'side-l', sell: 'side-s' }[i.decision] || ''}">${AI_SIDE[i.decision][0]}</td><td>${i.entry ?? '—'}</td><td>${i.sl ?? '—'}</td><td>${i.tp ?? '—'}</td>
       <td class="${{ tp: 'pos', sl: 'neg' }[i.result] || ''}">${i.problem ? 'Refused by the check' : AI_RESULT[i.result] || '—'}</td><td>${i.ea ? AI_EA[i.ea.state] : '—'}</td></tr>`).join('') : '<tr><td class="none">Nothing yet</td></tr>';
+
+  const use = aiUsageHtml(s);
+  $('#aiUse').innerHTML = use; $('#aiUsePanel').classList.toggle('hidden', !use);
 
   const every = $('#aiEvery');
   if (document.activeElement !== every) {
@@ -94,14 +120,21 @@ function initAi() {
     aiSend('settings', 'PUT', { auto: !aiState.auto });
   });
   $('#aiKeys').addEventListener('change', (e) => { if (e.target.name === 'provider') aiSyncForm(e.target.form); });
+  // a key says itself which service it is for
+  $('#aiKeys').addEventListener('input', (e) => {
+    if (e.target.name !== 'key') return;
+    const k = e.target.value.trim(), id = k.startsWith('sk-') ? 'openai' : /^(AIza|AQ\.)/.test(k) ? 'gemini' : null, f = e.target.form;
+    if (id && f.provider.value !== id) { f.provider.value = id; aiSyncForm(f); }
+  });
   $('#aiKeys').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target, b = f.querySelector('[type=submit]'), err = f.querySelector('[role=alert]');
     b.disabled = true; b.textContent = 'Checking the key…'; err.textContent = '';
-    const r = await api('/api/ai/jobs/' + f.dataset.job, { method: 'PUT', body: JSON.stringify({ provider: f.provider.value, key: f.key.value, model: f.model?.value }) });
+    const r = await api('/api/ai/jobs/' + f.dataset.job, { method: 'PUT', body: JSON.stringify({ provider: f.provider.value, key: f.key.value, model: f.model?.value,
+      credit: f.credit && !f.credit.disabled ? Number(f.credit.value) : undefined }) });
     b.disabled = false; b.textContent = 'Save';
     if (!r.ok) { err.textContent = r.body?.error || 'Could not save'; return; }
-    f.key.value = ''; document.activeElement?.blur(); aiKeysHtml = ''; toast('Saved, the key works'); renderAi();
+    f.key.value = ''; document.activeElement?.blur(); aiKeysHtml = ''; toast('Key works and is saved. Now press Research now.'); renderAi();
   });
   $('#aiKeys').addEventListener('click', async (e) => {
     if (!e.target.closest('[data-remove]') || !confirm('Remove this key from the server?')) return;
