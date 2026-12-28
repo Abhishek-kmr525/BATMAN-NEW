@@ -32,6 +32,7 @@ The whole basket closes on the first of these (percentages are of the *active* c
 - Every order has a stop at the broker, 5 × ATR away, so it is protected when the EA or the server is down.
 - An entry is only sent when **all stops of the basket together** lose no more than the basket stop: 1.5% of active capital, 0.75% of the balance. Fast markets can still fill a stop at a worse price.
 - The same total must also fit in what is left of the day's 3% and the total 8% EA stops. The firm's limits are 5% and 10%.
+- When not even the smallest trade fits above the total stop, the EA stops completely and says so.
 - After one of its stops is hit, a basket gets no more entries.
 - After a refused order the EA waits, so it cannot flood the broker.
 
@@ -45,7 +46,7 @@ Margin of 1% of active capital per entry, 8% per basket, at most 2 lots in total
 Signal candle size, add distance, basket stop and target, giveback, minutes. Judge on at least a full year, and confirm on months that were not used for tuning.
 
 ## Expected behaviour
-Not known yet; no backtest has been run. Spread and commission weigh heavily on such short trades, so test with *Every tick based on real ticks*.
+First one-year test (28 Dec 2025 – 27 Dec 2026, 10,000, 1:100, settings as shipped): it lost 8% in three weeks and stopped. 1,098 trades, 49% won, average win 4.55 against average loss 5.90. **Not fit for live use.** Spread and commission weigh heavily on such short trades, so test with *Every tick based on real ticks*.
 
 ## Differences from the supplied EA
 - New: broker stops, the shared risk limit, the daily and total loss stops, session hours, Friday close, baskets per day.
