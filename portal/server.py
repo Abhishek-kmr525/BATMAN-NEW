@@ -38,6 +38,7 @@ from pathlib import Path
 
 from flask import Flask, abort, jsonify, request, send_from_directory, session
 
+from ai import AiDesk, AiError
 from news import News
 from strategies import DEFAULT_PARAMS, FIELDS, StrategyError, StrategyStore, tester_inputs
 
@@ -832,6 +833,59 @@ def api_strategy_delete(sid):
     return jsonify(ok=False, error="This strategy no longer exists"), 404
 
 
+# ---------------------------------------------------------------- AI research
+
+def ai_news():
+    """The news feed cut down for the AI: headlines of the last 2 days, events from 6 hours ago to 2 days ahead."""
+    n, now = NEWS.public(), time.time()
+    utc = lambda t: time.strftime("%Y-%m-%d %H:%M", time.gmtime(t))
+    items = [dict(time_utc=utc(h["at"]), title=h["title"], source=h["source"]) for h in n["headlines"] if h["at"] > now - 2 * 86400][:40]
+    events = [dict(time_utc=utc(e["at"]), title=e["title"], impact=e["impact"], forecast=e["forecast"], previous=e["previous"])
+              for e in n["events"] if now - 6 * 3600 < e["at"] < now + 2 * 86400]
+    return dict(items=items, events=events, late=[s["name"] for s in n["sources"] if s["late"]])
+
+
+AI = AiDesk(STORE.file.parent, live_status, live_dir, ai_news)      # its thread starts with the server, not on import
+
+
+@app.errorhandler(AiError)
+def ai_error(e):
+    return jsonify(ok=False, error=str(e)), 400
+
+
+@app.get("/api/ai")
+def api_ai():
+    return jsonify(AI.state())
+
+
+@app.put("/api/ai/jobs/<name>")
+def api_ai_job(name):
+    AI.set_job(name, request.get_json(silent=True))
+    return jsonify(ok=True)
+
+
+@app.delete("/api/ai/jobs/<name>")
+def api_ai_job_delete(name):
+    AI.delete_job(name)
+    return jsonify(ok=True)
+
+
+@app.put("/api/ai/settings")
+def api_ai_settings():
+    b = request.get_json(silent=True) or {}
+    if "every_hours" in b:
+        AI.set_schedule(b["every_hours"])
+    if "auto" in b:
+        AI.set_auto(b["auto"])
+    return jsonify(ok=True)
+
+
+@app.post("/api/ai/research")
+def api_ai_research():
+    AI.ask_research()
+    return jsonify(ok=True)
+
+
 # ---------------------------------------------------------------- overview
 
 @app.get("/api/overview")
@@ -869,4 +923,5 @@ if __name__ == "__main__":
     print(f"BATMAN portal: http://{host}:{port}")
     print(f"MT5 data folder: {data_dir() or 'not found yet (set BATMAN_DATA_DIR)'}")
     NEWS.start()                # not at import: the update script imports this file to check it
+    AI.start()
     app.run(host=host, port=port, debug=False)

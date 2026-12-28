@@ -69,3 +69,18 @@ Written by the EA in the Strategy Tester when `InpRunTag` is set, at most once a
 ```
 
 `time` is the simulated server time the test has reached, `trades` the number of closed trades.
+
+## 6. `live/market.json` (EA to portal, every minute)
+
+```json
+{ "symbol": "XAUUSD", "digits": 2, "time": 1798400000, "tick_time": 1798399998, "gmt_offset": 7200,
+  "bid": 2600.10, "ask": 2600.35, "candles": { "M5": [[1798399800, 2600.0, 2601.2, 2599.5, 2600.1]], "M15": [], "H1": [], "H4": [], "D1": [] } }
+```
+
+Times are Unix seconds of the server clock; subtract `gmt_offset` for UTC. A candle is `[time, open, high, low, close]`, oldest first, the last one still open.
+
+## 7. `live/ai_idea.txt` (portal to EA)
+
+One `name=value` per line: `id`, `login`, `symbol`, `side` (`buy` or `sell`), `entry`, `sl`, `tp`, `expires` (Unix seconds, UTC). Or only `cancel=1`.
+The EA reads and deletes it, and reports in `status.json`: `"ai": { "id": "a1b2c3d4", "state": "waiting|traded|cancelled", "note": "why" }`.
+It refuses the idea when `account.trade_mode` is not `demo` or the login or symbol differs.

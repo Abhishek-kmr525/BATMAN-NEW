@@ -16,6 +16,9 @@
 //|   live/trades.csv    - one row per closed trade                  |
 //|   live/command.txt   - written by the portal (PAUSE/RESUME/      |
 //|                        CLOSEALL), read and deleted by the EA     |
+//|   live/market.json  - prices for the AI research, every minute   |
+//|   live/ai_idea.txt  - an AI trade idea from the portal, read and |
+//|                        deleted by the EA. Demo accounts only.    |
 //|   results/<run_id>/  - one folder per Strategy Tester run, in    |
 //|                        the format of docs/DATA_FORMATS.md        |
 //|   progress/<tag>.json - how far a portal backtest is (tester)    |
@@ -109,6 +112,19 @@ void WriteStatus(const bool stopping);
 void WriteBacktest();
 void WriteProgress();
 void ReadCommand();
+void WriteMarket();
+void ReadIdea();
+void CheckIdea();
+
+//--- AI idea from the portal. It lives in memory only: after a restart it is gone.
+string   aiId    = "";        // the last idea received
+string   aiState = "";        // waiting, traded or cancelled
+string   aiNote  = "";
+int      aiDir   = 0;         // +1 buy, -1 sell, 0 = nothing to wait for
+int      aiFrom  = 0;         // +1 price has to rise to the entry, -1 it has to fall
+double   aiEntry = 0, aiSL = 0, aiTP = 0;
+datetime aiExpires = 0;       // GMT
+ulong    marketAt  = 0;       // GetTickCount64 of the last market.json
 
 //--- Backtest collection (written at the end of the tester run)
 string   btTrades[];
@@ -311,6 +327,7 @@ int OnInit()
       btFirstTime = TimeCurrent();
      }
 
+   aiDir = 0; aiId = ""; aiState = ""; aiNote = "";    // kept by MT5 when only the account or chart changes
    StartDay();
    Log("Started on " + _Symbol + " " + EnumToString(sigTF) + (isTester ? " [TESTER]" : " [LIVE]") +
        ", " + (InpStrategy == STRAT_RIZZY ? "Little Rizzy" : "EMA crossover") + ", initial balance " + DoubleToString(initBal, 2) + (paused ? ", PAUSED" : ""));
@@ -471,11 +488,151 @@ int RizzySignal(double &sl, double &tp, string &why)
   }
 
 //+------------------------------------------------------------------+
+//| Size, check and send one trade. Returns "" or why there is none. |
+//+------------------------------------------------------------------+
+string OpenTrade(const int dir, double sl, double tp, const string why)
+  {
+   string side = dir > 0 ? "BUY" : "SELL";
+
+   // Little Rizzy levels come from the chart, so the price can already be at or past one of them
+   double price = SymbolInfoDouble(_Symbol, dir > 0 ? SYMBOL_ASK : SYMBOL_BID);
+   double dist  = (price - sl) * dir;
+   double stopsLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
+   if(dist <= stopsLevel || (tp - price) * dir <= stopsLevel)
+     return "Trade skipped: price too close to its stop or target";
+
+   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   double perLot = LossPerLot(dist);
+   if(perLot <= 0) return "Cannot compute tick value - trade skipped";
+
+   double lots = InpUseFixedLot ? InpFixedLot : bal * InpRiskPct / 100.0 / perLot;
+   lots = NormalizeLot(lots);
+   if(lots <= 0) return "Lot too small for this risk - trade skipped";
+
+   double riskMoney = perLot * lots;
+   if(riskMoney > bal * InpMaxRiskPct / 100.0)
+     return "Trade skipped: stop would risk " + DoubleToString(riskMoney / bal * 100.0, 2) + "% (> max " + DoubleToString(InpMaxRiskPct, 2) + "%)";
+
+   double eq = AccountInfoDouble(ACCOUNT_EQUITY);
+   double roomToday = initBal * InpDailyStopPct / 100.0 - (dayStartBal - eq);
+   if(riskMoney > roomToday)
+     return "Trade skipped: not enough daily loss room left";
+
+   sl = NormalizeDouble(sl, _Digits);
+   tp = NormalizeDouble(tp, _Digits);
+   bool ok = dir > 0 ? trade.Buy(lots, _Symbol, price, sl, tp, why) : trade.Sell(lots, _Symbol, price, sl, tp, why);
+   if(ok && (trade.ResultRetcode() == TRADE_RETCODE_DONE || trade.ResultRetcode() == TRADE_RETCODE_PLACED))
+     {
+      blockReason = "";
+      Log(side + " " + DoubleToString(lots, 2) + " lot, risk " + DoubleToString(riskMoney, 2));
+      return "";
+     }
+   return "Order failed, retcode " + (string)trade.ResultRetcode() + " " + trade.ResultRetcodeDescription();
+  }
+
+//+------------------------------------------------------------------+
+//| AI idea: wait for the entry price, then trade it through the     |
+//| same guards, lot size and risk checks as every other trade.      |
+//+------------------------------------------------------------------+
+void EndIdea(const string state, const string note)
+  {
+   aiState = state; aiNote = note; aiDir = 0;
+   Log("AI idea " + aiId + " " + state + (note == "" ? "" : ": " + note));
+  }
+
+//--- Take an idea (or a cancel) from the portal
+void ReadIdea()
+  {
+   string path = LivePath("ai_idea.txt");
+   if(!FileIsExist(path, FILE_COMMON)) return;
+   int h = FileOpen(path, FILE_READ | FILE_TXT | FILE_ANSI | FILE_COMMON);
+   if(h == INVALID_HANDLE) return;
+   string id = "", symbol = "", side = "";
+   long login = 0;
+   bool cancel = false;
+   double entry = 0, sl = 0, tp = 0;
+   datetime expires = 0;
+   while(!FileIsEnding(h))
+     {
+      string kv[];
+      if(StringSplit(FileReadString(h), '=', kv) != 2) continue;
+      if(kv[0] == "cancel")       cancel = true;
+      else if(kv[0] == "id")      id = kv[1];
+      else if(kv[0] == "symbol")  symbol = kv[1];
+      else if(kv[0] == "side")    side = kv[1];
+      else if(kv[0] == "login")   login = StringToInteger(kv[1]);
+      else if(kv[0] == "entry")   entry = StringToDouble(kv[1]);
+      else if(kv[0] == "sl")      sl = StringToDouble(kv[1]);
+      else if(kv[0] == "tp")      tp = StringToDouble(kv[1]);
+      else if(kv[0] == "expires") expires = (datetime)StringToInteger(kv[1]);
+     }
+   FileClose(h);
+   FileDelete(path, FILE_COMMON);
+   if(cancel) { if(aiDir != 0) EndIdea("cancelled", "Cancelled in the portal"); return; }
+   if(id == "" || id == aiId) return;                  // never take the same idea twice
+
+   aiId = id;
+   int dir = side == "buy" ? 1 : side == "sell" ? -1 : 0;
+   if(AccountInfoInteger(ACCOUNT_TRADE_MODE) != ACCOUNT_TRADE_MODE_DEMO) { EndIdea("cancelled", "Not a demo account"); return; }
+   if(login != AccountInfoInteger(ACCOUNT_LOGIN) || symbol != _Symbol)   { EndIdea("cancelled", "Made for another account or symbol"); return; }
+   if(dir == 0 || sl <= 0 || tp <= 0 || (entry - sl) * dir <= 0 || (tp - entry) * dir <= 0) { EndIdea("cancelled", "Wrong prices"); return; }
+   if(expires <= TimeGMT()) { EndIdea("cancelled", "Too old"); return; }
+   double p = SymbolInfoDouble(_Symbol, dir > 0 ? SYMBOL_ASK : SYMBOL_BID);
+   aiEntry = entry; aiSL = sl; aiTP = tp; aiExpires = expires;
+   aiFrom = p > entry ? -1 : 1;
+   aiDir = dir; aiState = "waiting"; aiNote = "";
+   Log("AI idea " + id + ": " + side + " at " + DoubleToString(entry, _Digits) + ", stop " + DoubleToString(sl, _Digits) + ", target " + DoubleToString(tp, _Digits));
+  }
+
+void CheckIdea()
+  {
+   if(aiDir == 0) return;
+   if(TimeGMT() >= aiExpires) { EndIdea("cancelled", "Price did not reach the entry in time"); return; }
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double p = SymbolInfoDouble(_Symbol, aiDir > 0 ? SYMBOL_ASK : SYMBOL_BID);
+   if((bid - aiTP) * aiDir >= 0 || (bid - aiSL) * aiDir <= 0) { EndIdea("cancelled", "Price reached the stop or target before the entry"); return; }
+   if((p - aiEntry) * aiFrom < 0) return;              // not there yet
+   if(MathAbs(p - aiEntry) > 0.25 * MathAbs(aiEntry - aiSL)) { EndIdea("cancelled", "Price jumped past the entry"); return; }
+   string err = AccountInfoInteger(ACCOUNT_TRADE_MODE) != ACCOUNT_TRADE_MODE_DEMO ? "Not a demo account" : EntryBlock();
+   if(err == "" && CountMyPositions() > 0) err = "A position is already open";
+   if(err == "") err = OpenTrade(aiDir, aiSL, aiTP, "AI " + aiId);
+   if(err == "") EndIdea("traded", "");
+   else EndIdea("cancelled", err);
+  }
+
+//--- Prices for the portal's AI research: [server time, open, high, low, close], oldest first
+void WriteMarket()
+  {
+   if(marketAt > 0 && GetTickCount64() - marketAt < 60000) return;
+   marketAt = GetTickCount64();
+   ENUM_TIMEFRAMES tfs[] = {PERIOD_M5, PERIOD_M15, PERIOD_H1, PERIOD_H4, PERIOD_D1};
+   int counts[] = {288, 64, 48, 42, 30};
+   datetime now = TimeTradeServer();
+   string js = "{\"symbol\":\"" + _Symbol + "\",\"digits\":" + (string)_Digits + ",\"time\":" + (string)(long)now +
+               ",\"tick_time\":" + (string)SymbolInfoInteger(_Symbol, SYMBOL_TIME) +
+               ",\"gmt_offset\":" + (string)(long)(MathRound((double)(now - TimeGMT()) / 1800.0) * 1800) +
+               ",\"bid\":" + DoubleToString(SymbolInfoDouble(_Symbol, SYMBOL_BID), _Digits) +
+               ",\"ask\":" + DoubleToString(SymbolInfoDouble(_Symbol, SYMBOL_ASK), _Digits) + ",\"candles\":{";
+   for(int k = 0; k < ArraySize(tfs); k++)
+     {
+      MqlRates r[];
+      int n = CopyRates(_Symbol, tfs[k], 0, counts[k], r);
+      js += (k == 0 ? "\"" : ",\"") + TfName(tfs[k]) + "\":[";
+      for(int i = 0; i < n; i++)
+         js += (i == 0 ? "[" : ",[") + (string)(long)r[i].time + "," + DoubleToString(r[i].open, _Digits) + "," + DoubleToString(r[i].high, _Digits) +
+               "," + DoubleToString(r[i].low, _Digits) + "," + DoubleToString(r[i].close, _Digits) + "]";
+      js += "]";
+     }
+   WriteText(LivePath("market.json"), js + "}}");
+  }
+
+//+------------------------------------------------------------------+
 //| Main loop                                                        |
 //+------------------------------------------------------------------+
 void OnTick()
   {
    CheckGuards();
+   CheckIdea();
 
    datetime bar = iTime(_Symbol, sigTF, 0);
    if(bar == 0 || bar == lastBar) return;
@@ -501,39 +658,8 @@ void OnTick()
    if(block != "") { Log("Signal " + side + " skipped: " + block); blockReason = block; return; }
    if(CountMyPositions() > 0) { Log("Signal skipped: position already open"); return; }
 
-   // Little Rizzy levels come from the chart, so the price can already be at or past one of them
-   double price = SymbolInfoDouble(_Symbol, dir > 0 ? SYMBOL_ASK : SYMBOL_BID);
-   double dist  = (price - sl) * dir;
-   double stopsLevel = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
-   if(dist <= stopsLevel || (tp - price) * dir <= stopsLevel)
-     { Log("Trade skipped: price too close to its stop or target"); return; }
-
-   double bal = AccountInfoDouble(ACCOUNT_BALANCE);
-   double perLot = LossPerLot(dist);
-   if(perLot <= 0) { Log("Cannot compute tick value - trade skipped"); return; }
-
-   double lots = InpUseFixedLot ? InpFixedLot : bal * InpRiskPct / 100.0 / perLot;
-   lots = NormalizeLot(lots);
-   if(lots <= 0) { Log("Lot too small for this risk - trade skipped"); return; }
-
-   double riskMoney = perLot * lots;
-   if(riskMoney > bal * InpMaxRiskPct / 100.0)
-     { Log("Trade skipped: stop would risk " + DoubleToString(riskMoney / bal * 100.0, 2) + "% (> max " + DoubleToString(InpMaxRiskPct, 2) + "%)"); return; }
-
-   double eq = AccountInfoDouble(ACCOUNT_EQUITY);
-   double roomToday = initBal * InpDailyStopPct / 100.0 - (dayStartBal - eq);
-   if(riskMoney > roomToday)
-     { Log("Trade skipped: not enough daily loss room left"); return; }
-
-   sl = NormalizeDouble(sl, _Digits);
-   tp = NormalizeDouble(tp, _Digits);
-   bool ok = dir > 0 ? trade.Buy(lots, _Symbol, price, sl, tp, why) : trade.Sell(lots, _Symbol, price, sl, tp, why);
-   if(ok && (trade.ResultRetcode() == TRADE_RETCODE_DONE || trade.ResultRetcode() == TRADE_RETCODE_PLACED))
-     {
-      blockReason = "";
-      Log(side + " " + DoubleToString(lots, 2) + " lot, risk " + DoubleToString(riskMoney, 2));
-     }
-   else Log("Order failed, retcode " + (string)trade.ResultRetcode() + " " + trade.ResultRetcodeDescription());
+   string err = OpenTrade(dir, sl, tp, why);
+   if(err != "") Log(err);
   }
 
 //+------------------------------------------------------------------+
@@ -624,6 +750,9 @@ void OnTimer()
   {
    CheckGuards();
    ReadCommand();
+   ReadIdea();
+   CheckIdea();
+   WriteMarket();
    if(TimeCurrent() - lastEquityWrite >= 60)
      {
       lastEquityWrite = TimeCurrent();
@@ -693,8 +822,11 @@ void WriteStatus(const bool stopping)
    js += "\"algo_trading_on\":" + (algoOn ? "true" : "false") + ",";
    js += "\"block_reason\":\"" + JsonEsc(blockReason) + "\",";
    js += "\"last_signal\":\"" + JsonEsc(lastSignal) + "\",";
+   long mode = AccountInfoInteger(ACCOUNT_TRADE_MODE);
+   js += "\"ai\":{\"id\":\"" + JsonEsc(aiId) + "\",\"state\":\"" + aiState + "\",\"note\":\"" + JsonEsc(aiNote) + "\"},";
    js += "\"account\":{\"login\":" + (string)AccountInfoInteger(ACCOUNT_LOGIN) +
          ",\"server\":\"" + JsonEsc(AccountInfoString(ACCOUNT_SERVER)) + "\"" +
+         ",\"trade_mode\":\"" + (mode == ACCOUNT_TRADE_MODE_DEMO ? "demo" : mode == ACCOUNT_TRADE_MODE_CONTEST ? "contest" : "real") + "\"" +
          ",\"currency\":\"" + AccountInfoString(ACCOUNT_CURRENCY) + "\"" +
          ",\"balance\":" + DoubleToString(bal, 2) + ",\"equity\":" + DoubleToString(eq, 2) +
          ",\"initial_balance\":" + DoubleToString(initBal, 2) + ",\"day_start_balance\":" + DoubleToString(dayStartBal, 2) + "},";
