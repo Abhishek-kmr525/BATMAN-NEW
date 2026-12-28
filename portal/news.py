@@ -29,6 +29,9 @@ MAX_BYTES = 3_000_000
 KEEP_HEADLINES_SEC = 4 * 86400        # feeds drop old items quickly; keep them over a weekend
 MAX_HEADLINES = 60
 RETRY_SEC = 600                       # after a failed read
+# "Refresh now" reads a source again only this long after the last try; Forex Factory allows 2 downloads in 5 minutes
+MIN_GAP_SEC = {"calendar": 300}
+MIN_GAP_DEFAULT = 30
 # some sites refuse Python's default name
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; rss-reader)", "Accept": "application/json, application/xml, text/xml, */*"}
 
@@ -101,7 +104,8 @@ class News:
     def __init__(self, folder):
         self.file = Path(folder) / "news.json"
         self.lock = threading.Lock()
-        self.data = {"events": [], "headlines": [], "read": {}}      # read: source -> {ok_at, next_at, error}
+        self.reading = threading.Lock()              # the thread and the button must not read at the same time
+        self.data = {"events": [], "headlines": [], "read": {}}      # read: source -> {ok_at, tried_at, next_at, error}
         try:
             saved = json.loads(self.file.read_text(encoding="utf-8"))
             self.data = {k: type(v)(saved[k]) for k, v in self.data.items()}
@@ -117,12 +121,23 @@ class News:
         except OSError:
             pass                                     # the news still works from memory
 
-    def update(self, now=None):
-        """Read every source that is due."""
+    def update(self, now=None, force=False):
+        """Read every source that is due, or with `force` every one that was not just tried.
+        Returns source -> ok, failed or fresh (not read again)."""
+        with self.reading:
+            return self._update(now, force)
+
+    def _update(self, now, force):
+        result = {}
         for key, (_, url, every, parse) in SOURCES.items():
             t = time.time() if now is None else now
             was = self.data["read"].get(key, {})
-            if t < was.get("next_at", 0) <= t + every + RETRY_SEC:       # the second part: a clock that was set back
+            if force:
+                wait = 0 <= t - was.get("tried_at", 0) < MIN_GAP_SEC.get(key, MIN_GAP_DEFAULT)
+            else:
+                wait = t < was.get("next_at", 0) <= t + every + RETRY_SEC       # the second part: a clock that was set back
+            if wait:
+                result[key] = "fresh" if not was.get("error") else "failed"
                 continue
             try:
                 items, error = parse(download(url)), None
@@ -130,14 +145,16 @@ class News:
                 items, error = None, f"{type(e).__name__}: {e}"[:200]
             with self.lock:
                 if items is None:
-                    self.data["read"][key] = dict(was, next_at=t + RETRY_SEC, error=error)
+                    self.data["read"][key] = dict(was, tried_at=t, next_at=t + RETRY_SEC, error=error)
                 else:
-                    self.data["read"][key] = dict(ok_at=t, next_at=t + every, error=None)
+                    self.data["read"][key] = dict(ok_at=t, tried_at=t, next_at=t + every, error=None)
                     if key == "calendar":
                         self.data["events"] = items
                     else:
                         self._add_headlines(items, t)
                 self._save()
+            result[key] = "ok" if items is not None else "failed"
+        return result
 
     def _add_headlines(self, items, now):
         by_url = {h["url"]: h for h in self.data["headlines"] + items}       # a corrected title replaces the old one
