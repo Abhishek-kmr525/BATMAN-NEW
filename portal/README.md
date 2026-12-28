@@ -61,7 +61,7 @@ Tests: `cd portal && ./.venv/bin/python -m unittest discover tests`
 | Source | What | Read every |
 |---|---|---|
 | Forex Factory weekly export | US events: high and medium impact, bank holidays, with forecast and previous value | hour |
-| FXStreet RSS | headlines, kept only when they are about gold or the US dollar | 5 min |
+| investingLive RSS | headlines, kept only when they are about gold or the US dollar | 5 min |
 | Federal Reserve RSS | monetary policy press releases | 15 min |
 
 - The export has no result ("actual") of an event, and holds the current week only.
@@ -74,7 +74,7 @@ Other parts of the portal read it with `NEWS.public()` in `server.py`, pages wit
 ```
 {"events":    [{"at", "day", "title", "impact": "high|medium|holiday", "forecast", "previous"}],   oldest first
  "headlines": [{"at", "title", "url", "source", "topic": "gold|usd"}],                             newest first
- "sources":   [{"key": "calendar|fxstreet|fed", "name", "ok_at", "late"}]}
+ "sources":   [{"key": "calendar|investinglive|fed", "name", "ok_at", "late"}]}
 ```
 
 ## AI research
