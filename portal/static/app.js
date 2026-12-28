@@ -139,7 +139,13 @@ window.addEventListener('hashchange', () => go(location.hash.slice(1)));
 Chart.defaults.color = '#8a91a6';
 Chart.defaults.font.family = "'Space Grotesk', system-ui";
 const charts = {};
-const shortDate = (t) => t ? new Date(t.slice(0, 10) + 'T12:00').toLocaleDateString([], { day: 'numeric', month: 'short' }) : '';
+// date under a chart, or date and time when the whole chart covers only a few days
+function axisLabel(t, labels) {
+  if (!t) return '';
+  const days = (Date.parse(labels[labels.length - 1].slice(0, 10)) - Date.parse(labels[0].slice(0, 10))) / 864e5;
+  const day = new Date(t.slice(0, 10) + 'T12:00').toLocaleDateString([], { day: 'numeric', month: 'short' });
+  return days < 5 ? [t.slice(11, 16), day] : day;
+}
 function lineChart(id, rows, color, emptyId) {
   const has = rows && rows.length > 1;
   if (emptyId) $('#' + emptyId).classList.toggle('hidden', has);
@@ -161,7 +167,7 @@ function lineChart(id, rows, color, emptyId) {
     options: {
       responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: 'index', intersect: false },
       plugins: { legend: { display: false }, tooltip: { backgroundColor: '#161a23', borderColor: '#232837', borderWidth: 1 } },
-      scales: { x: { ticks: { maxTicksLimit: 5, maxRotation: 0, callback(v) { return shortDate(this.getLabelForValue(v)); } }, grid: { display: false } },
+      scales: { x: { ticks: { maxTicksLimit: 5, maxRotation: 0, callback(v) { return axisLabel(this.getLabelForValue(v), this.chart.data.labels); } }, grid: { display: false } },
                 y: { grid: { color: '#1a1e2a' }, ticks: { maxTicksLimit: 6 } } },
     },
   });
@@ -174,7 +180,7 @@ function tradesTable(el, trades, limit = 200) {
   el.className = 'trades';
   el.innerHTML = '<tr><th>Trade</th><th>Result</th><th>Why it closed</th><th>Opened</th><th>Closed</th><th>Lot</th><th>Price in</th><th>Price out</th><th title="Profit compared with the money risked">R</th></tr>' +
     rows.map((t) => `<tr><td class="${t.side === 'long' ? 'side-l' : 'side-s'}">${t.side === 'long' ? '▲ BUY' : '▼ SELL'}</td>
-      <td class="${cls(+t.pnl)}">${signed(+t.pnl)}</td><td>${esc(exitText(t.exit_reason))}</td>
+      <td class="${cls(+t.pnl)}">${signed(+t.pnl)}</td><td class="why">${esc(exitText(t.exit_reason))}</td>
       <td>${esc((t.entry_time || '').replace('T', ' ').slice(0, 16))}</td><td>${esc((t.exit_time || '').replace('T', ' ').slice(0, 16))}</td>
       <td>${esc(t.volume)}</td><td>${esc(t.entry_price)}</td><td>${esc(t.exit_price)}</td><td class="${cls(+t.r_multiple)}">${signed(+t.r_multiple)}</td></tr>`).join('');
 }
@@ -439,7 +445,7 @@ async function renderStrategies() {
       <div class="bt-meta"><b>${esc(rulesText(p))}</b> · <b>${lot}</b><br>
         max <b>${p.max_trades_day}</b> trades a day · <b>${p.start_hour}:00–${p.end_hour}:00</b> · daily stop <b>${p.daily_stop_pct}%</b></div>
       <div class="st-result">${r ? `Last backtest (${esc(runTf(r))}, v${r.saved_strategy.version}): <b class="${cls(m.net_profit)}">${signed(m.net_profit_pct, '%')}</b> · ${m.trades ?? 0} trades · ${r.prop_check?.passed ? '✓ limits kept' : '✕ limits broken'}
-        · <a data-act="result" data-run="${esc(r._id)}" href="#backtest">view →</a> <span class="sub">${s.run_count} in total</span>` : '<span class="sub">Not tested yet</span>'}</div>
+        · <a data-act="result" data-run="${esc(r._id)}" href="#backtest">view →</a> <span class="sub">${s.run_count} in total</span>` : '<span class="sub">No backtest started from this card yet</span>'}</div>
       <div class="st-actions" data-id="${esc(s.id)}">
         <button class="btn go small" data-act="test">▶ Start backtest</button><button class="btn small" data-act="edit">Edit</button>
         <button class="btn small" data-act="copy">Duplicate</button><button class="btn danger small" data-act="delete">Delete</button></div></div>`;

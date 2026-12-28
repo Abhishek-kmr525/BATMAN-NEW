@@ -297,6 +297,8 @@ tr:hover td{background:rgba(255,255,255,.02)}
 
 /* backtest page: a running test comes first, rare settings are folded away */
 @media (min-width:601px){#btDetail .kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media (min-width:901px) and (max-width:1400px){.bt-layout{grid-template-columns:236px minmax(0,1fr)}}
+#btDetail th,#btDetail td{padding-left:7px;padding-right:7px} #btDetail td{font-size:12px} .trades .why{white-space:normal}
 #howBtn,.conn{white-space:nowrap}
 #pipePanel{scroll-margin-top:16px}
 #view-backtest .vh,#howPanel{order:-2} #pipePanel.first{order:-1}
