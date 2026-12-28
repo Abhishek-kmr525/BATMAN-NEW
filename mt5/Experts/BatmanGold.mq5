@@ -9,6 +9,8 @@
 //| Entry rules, picked with InpStrategy:                            |
 //|   EMA crossover - the default                                    |
 //|   Little Rizzy  - strategies/little-rizzy/SPEC.md                |
+//|   Gold Scalper  - strategies/gold-scalper/SPEC.md. The only one  |
+//|                   that holds several positions (a basket).       |
 //|                                                                  |
 //| Data written for the portal (MT5 "Common\Files\batman" folder):  |
 //|   live/status.json   - live state, refreshed every 2 seconds     |
@@ -25,7 +27,7 @@
 //+------------------------------------------------------------------+
 #property copyright "BATMAN-NEW"
 #property version   "1.00"
-#property description "EMA crossover or Little Rizzy entries with prop-firm guards. Writes data for the BATMAN portal."
+#property description "EMA crossover, Little Rizzy or Gold Scalper entries with prop-firm guards. Writes data for the BATMAN portal."
 
 #include <Trade/Trade.mqh>
 
@@ -33,7 +35,8 @@
 enum ENUM_STRATEGY
   {
    STRAT_EMA   = 0,   // EMA crossover
-   STRAT_RIZZY = 1    // Little Rizzy
+   STRAT_RIZZY = 1,   // Little Rizzy
+   STRAT_SCALP = 2    // Gold Scalper
   };
 
 //--- Strategy
@@ -55,6 +58,26 @@ input bool            InpEarlyExit    = true;      // Take profit early, before 
 input double          InpEarlyExitPct = 50;        // Early exit at this % of the way to the full target
 input bool            InpCustomRR     = false;     // true = full target from the ratio below, false = swing size
 input double          InpRizzyRR      = 2.0;       // Full target = stop distance x this (when the ratio is used)
+
+//--- Gold Scalper (only used when it is the entry rule). It also uses the fast/slow EMA (on the
+//    trend timeframe), the ATR period, the ATR stop, the max risk % and the max lot (whole basket).
+input group "Gold Scalper"
+input ENUM_TIMEFRAMES InpScBiasTF     = PERIOD_M5; // Trend timeframe (not shorter than the signal timeframe)
+input double          InpScBodyATR    = 0.55;      // Signal candle: body at least ATR x this
+input double          InpScRangeATR   = 0.75;      // Signal candle: high-low at least ATR x this
+input double          InpScSpreadATR  = 0.12;      // No entry while the spread is above ATR x this
+input int             InpScMaxEntries = 8;         // Max entries in one basket
+input int             InpScGapSec     = 15;        // Seconds between entries
+input double          InpScAddATR     = 0.20;      // Add only after price moved ATR x this in our favour
+input double          InpScActivePct  = 50;        // Active capital, % of balance. The rest is never used.
+input double          InpScEntryPct   = 1.0;       // Margin per entry, % of active capital
+input double          InpScBasketPct  = 8.0;       // Margin of the whole basket, % of active capital
+input double          InpScStopPct    = 1.5;       // Basket stop, % of active capital
+input double          InpScTargetPct  = 1.0;       // Basket target, % of active capital
+input double          InpScTrailPct   = 0.6;       // Protect profit once it reached this % of active capital
+input double          InpScGivePct    = 0.3;       // ...and close after giving back this %
+input int             InpScMaxMinutes = 30;        // Close the basket after this many minutes (0 = never)
+input bool            InpScTrendExit  = true;      // Close the basket when the trend turns against it
 
 //--- Position size
 input group "Position size"
@@ -125,6 +148,19 @@ int      aiFrom  = 0;         // +1 price has to rise to the entry, -1 it has to
 double   aiEntry = 0, aiSL = 0, aiTP = 0;
 datetime aiExpires = 0;       // GMT
 ulong    marketAt  = 0;       // GetTickCount64 of the last market.json
+
+//--- Gold Scalper. The basket itself is read from the open positions, so it survives a restart.
+#define SCALP_TAG "Scalper"          // order comment: "Scalper" starts a basket, "Scalper add" adds to it
+int      scSignal   = 0;      // direction of the last closed candle's signal, 0 = none
+int      scTrend    = 0;      // trend at the last closed candle
+double   scATR      = 0;
+bool     scReady    = false;  // the last closed candle has been judged
+bool     scUsed     = false;  // this signal candle already started a basket
+int      scEntries  = 0;      // entries made in the open basket
+double   scPeak     = 0;      // best profit of the open basket
+string   scClosing  = "";     // why the basket is being closed, until every position is gone
+datetime scRetryAt  = 0;      // after a refused order or close: not before this time
+string   scSkip     = "";     // last reason for not entering, so it is logged once per candle
 
 //--- Backtest collection (written at the end of the tester run)
 string   btTrades[];
@@ -210,6 +246,17 @@ void WriteLines(const string path, const string header, const string &rows[])
    FileClose(h);
   }
 
+string StrategyName()
+  {
+   return InpStrategy == STRAT_RIZZY ? "Little Rizzy" : InpStrategy == STRAT_SCALP ? "Gold Scalper" : "EMA crossover";
+  }
+
+//--- Entry deals that count for "max trades per day": a scalper basket is one trade
+bool IsNewTrade(const ulong deal)
+  {
+   return HistoryDealGetInteger(deal, DEAL_ENTRY) == DEAL_ENTRY_IN && HistoryDealGetString(deal, DEAL_COMMENT) != SCALP_TAG + " add";
+  }
+
 int CountMyPositions()
   {
    int c = 0;
@@ -278,7 +325,7 @@ void StartDay()
          long type = HistoryDealGetInteger(d, DEAL_TYPE);
          if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL) continue;
          closedToday += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_COMMISSION);
-         if(HistoryDealGetInteger(d, DEAL_MAGIC) == InpMagic && HistoryDealGetInteger(d, DEAL_ENTRY) == DEAL_ENTRY_IN) tradesToday++;
+         if(HistoryDealGetInteger(d, DEAL_MAGIC) == InpMagic && IsNewTrade(d)) tradesToday++;
         }
      }
    dayStartBal = AccountInfoDouble(ACCOUNT_BALANCE) - closedToday;
@@ -296,8 +343,12 @@ int OnInit()
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(50);
 
-   hFast = iMA(_Symbol, sigTF, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
-   hSlow = iMA(_Symbol, sigTF, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
+   bool scalper = InpStrategy == STRAT_SCALP;
+   if(scalper && PeriodSeconds(InpScBiasTF) < PeriodSeconds(sigTF))
+     { Print("[BATMAN] Gold Scalper: the trend timeframe is shorter than the signal timeframe"); return INIT_PARAMETERS_INCORRECT; }
+   ENUM_TIMEFRAMES emaTF = scalper ? InpScBiasTF : sigTF;
+   hFast = iMA(_Symbol, emaTF, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
+   hSlow = iMA(_Symbol, emaTF, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
    hATR  = iATR(_Symbol, sigTF, InpATRPeriod);
    hBasis = iMA(_Symbol, sigTF, InpBBPeriod, 0, MODE_SMA, PRICE_CLOSE);
    if(hFast == INVALID_HANDLE || hSlow == INVALID_HANDLE || hATR == INVALID_HANDLE || hBasis == INVALID_HANDLE)
@@ -330,7 +381,7 @@ int OnInit()
    aiDir = 0; aiId = ""; aiState = ""; aiNote = "";    // kept by MT5 when only the account or chart changes
    StartDay();
    Log("Started on " + _Symbol + " " + EnumToString(sigTF) + (isTester ? " [TESTER]" : " [LIVE]") +
-       ", " + (InpStrategy == STRAT_RIZZY ? "Little Rizzy" : "EMA crossover") + ", initial balance " + DoubleToString(initBal, 2) + (paused ? ", PAUSED" : ""));
+       ", " + StrategyName() + ", initial balance " + DoubleToString(initBal, 2) + (paused ? ", PAUSED" : ""));
    if(!isTester) WriteStatus(false);
    return INIT_SUCCEEDED;
   }
@@ -338,6 +389,7 @@ int OnInit()
 void OnDeinit(const int reason)
   {
    EventKillTimer();
+   if(reason == REASON_INITFAILED) return;             // nothing ran, so there is nothing to write
    if(isTester) WriteBacktest();
    else
      {
@@ -394,13 +446,14 @@ void CheckGuards()
       CloseAll("friday close");
   }
 
-string EntryBlock()
+//--- Why no order may be sent now. `add` = it adds to an open scalper basket, which is not a new trade.
+string EntryBlock(const bool add = false)
   {
    MqlDateTime t; TimeToStruct(TimeCurrent(), t);
    if(hardStop)   return "Max drawdown stop";
    if(paused)     return "Paused from portal";
    if(dayBlocked) return "Daily stop";
-   if(tradesToday >= InpMaxTradesDay) return "Max trades for today";
+   if(!add && tradesToday >= InpMaxTradesDay) return "Max trades for today";
    if(t.day_of_week == 0 || t.day_of_week == 6) return "Weekend";
    if(t.day_of_week == 5 && t.hour >= InpFridayCloseHour) return "Friday close";
    if(t.hour < InpStartHour || t.hour >= InpEndHour) return "Outside session";
@@ -531,6 +584,181 @@ string OpenTrade(const int dir, double sl, double tp, const string why)
   }
 
 //+------------------------------------------------------------------+
+//| Gold Scalper: small entries with the move, managed as one basket |
+//+------------------------------------------------------------------+
+struct Basket
+  {
+   int      count;
+   int      dir;
+   double   lots;
+   double   profit;      // floating, with swap
+   double   stopRisk;    // loss from the entry prices when every stop is hit
+   double   openRisk;    // loss from the price now when every stop is hit
+   datetime start;       // first entry
+   datetime last;        // newest entry
+   double   lastPrice;
+  };
+
+void ReadBasket(Basket &b)
+  {
+   ZeroMemory(b);
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if(StringFind(PositionGetString(POSITION_COMMENT), SCALP_TAG) != 0) continue;
+      double open = PositionGetDouble(POSITION_PRICE_OPEN), sl = PositionGetDouble(POSITION_SL), vol = PositionGetDouble(POSITION_VOLUME);
+      datetime at = (datetime)PositionGetInteger(POSITION_TIME);
+      b.dir = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? 1 : -1;
+      b.lots     += vol;
+      b.profit   += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+      b.stopRisk += LossPerLot(MathAbs(open - sl)) * vol;
+      b.openRisk += LossPerLot(MathAbs(PositionGetDouble(POSITION_PRICE_CURRENT) - sl)) * vol;
+      if(b.count == 0 || at < b.start) b.start = at;
+      if(b.count == 0 || at > b.last || (at == b.last && (open - b.lastPrice) * b.dir > 0)) { b.last = at; b.lastPrice = open; }
+      b.count++;
+     }
+  }
+
+double ActiveCapital() { return AccountInfoDouble(ACCOUNT_BALANCE) * InpScActivePct / 100.0; }
+
+//--- Judge the last closed candle. False = the trend timeframe is not up to date yet, ask again on the next tick.
+bool ScalperJudge(const datetime bar)
+  {
+   datetime trendBar = iTime(_Symbol, InpScBiasTF, 0);
+   if(trendBar > bar || bar >= trendBar + PeriodSeconds(InpScBiasTF)) return false;
+   double f[], s[], a[], c[];
+   MqlRates r[];
+   ArraySetAsSeries(c, true); ArraySetAsSeries(r, true);
+   if(CopyBuffer(hFast, 0, 1, 1, f) < 1 || CopyBuffer(hSlow, 0, 1, 1, s) < 1 || CopyBuffer(hATR, 0, 1, 1, a) < 1 ||
+      CopyClose(_Symbol, InpScBiasTF, 1, 2, c) < 2 || CopyRates(_Symbol, sigTF, 1, 2, r) < 2) return false;
+
+   scTrend = 0;
+   if(c[0] > f[0] && f[0] > s[0] && c[0] > c[1]) scTrend = 1;
+   if(c[0] < f[0] && f[0] < s[0] && c[0] < c[1]) scTrend = -1;
+
+   // A strong candle with the trend that closes beyond the candle before it
+   scSignal = 0;
+   scATR = a[0];
+   if(scATR <= 0 || scTrend == 0) return true;
+   bool strong = (r[0].close - r[0].open) * scTrend >= scATR * InpScBodyATR && r[0].high - r[0].low >= scATR * InpScRangeATR;
+   bool beyond = scTrend > 0 ? r[0].close > r[1].high : r[0].close < r[1].low;
+   if(strong && beyond) scSignal = scTrend;
+   return true;
+  }
+
+//--- Why the open basket has to be closed now, "" = keep it
+string ScalperExit(const Basket &b)
+  {
+   double active = ActiveCapital() / 100.0;
+   if(b.profit >= active * InpScTargetPct)  return "basket target";
+   if(b.profit <= -active * InpScStopPct)   return "basket stop";
+   if(scPeak >= active * InpScTrailPct && b.profit <= scPeak - active * InpScGivePct) return "profit given back";
+   if(InpScMaxMinutes > 0 && TimeCurrent() - b.start >= InpScMaxMinutes * 60) return "time";
+   if(InpScTrendExit && scTrend == -b.dir)  return "trend turned";
+   return "";
+  }
+
+void ScalperClose()
+  {
+   if(TimeCurrent() < scRetryAt) return;
+   bool ok = true;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if(StringFind(PositionGetString(POSITION_COMMENT), SCALP_TAG) != 0) continue;
+      if(!trade.PositionClose(t)) { ok = false; Log("Close failed " + (string)t + " retcode " + (string)trade.ResultRetcode()); }
+     }
+   if(!ok) scRetryAt = TimeCurrent() + 2;
+  }
+
+//--- Size and send one entry. Returns "" or why there is none.
+//    Every order carries a stop at the broker, and it is only sent while all stops of the basket
+//    together stay inside the basket stop, today's loss room and the total loss room.
+string ScalperOpen(const int dir, const Basket &b)
+  {
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK), bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   if(ask - bid > scATR * InpScSpreadATR) return "spread too wide";
+   double price = dir > 0 ? ask : bid;
+   double dist  = MathMax(scATR * InpSLATRMult, SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point * 1.2);
+   double perLot = LossPerLot(dist), margin = 0;
+   if(perLot <= 0 || !OrderCalcMargin(dir > 0 ? ORDER_TYPE_BUY : ORDER_TYPE_SELL, _Symbol, 1.0, price, margin) || margin <= 0)
+      return "cannot compute risk or margin";
+
+   double active = ActiveCapital(), eq = AccountInfoDouble(ACCOUNT_EQUITY);
+   double basketRoom = MathMin(active * InpScStopPct, AccountInfoDouble(ACCOUNT_BALANCE) * InpMaxRiskPct) / 100.0 - b.stopRisk;
+   double dayRoom    = initBal * InpDailyStopPct / 100.0 - (dayStartBal - eq) - b.openRisk;
+   double totalRoom  = eq - initBal * (1.0 - InpMaxStopPct / 100.0) - b.openRisk;
+   double maxByRisk  = MathMin(basketRoom, MathMin(dayRoom, totalRoom)) / perLot;
+   double maxLots    = MathMin(maxByRisk, MathMin(active * InpScBasketPct / 100.0 / margin, InpMaxLot) - b.lots);
+
+   // The entry size is often below the smallest lot on a small account. Use the smallest lot then, if it fits the limits.
+   double vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double lots = NormalizeLot(MathMin(maxLots, MathMax(vmin, active * InpScEntryPct / 100.0 / margin)));
+   if(lots <= 0) return "no risk or margin room left for the smallest lot";
+
+   double sl = NormalizeDouble(price - dir * dist, _Digits);
+   string tag = b.count == 0 ? SCALP_TAG : SCALP_TAG + " add";
+   bool ok = dir > 0 ? trade.Buy(lots, _Symbol, price, sl, 0, tag) : trade.Sell(lots, _Symbol, price, sl, 0, tag);
+   if(!ok || (trade.ResultRetcode() != TRADE_RETCODE_DONE && trade.ResultRetcode() != TRADE_RETCODE_PLACED))
+     {
+      scRetryAt = TimeCurrent() + MathMax(InpScGapSec, 5);     // never flood the broker with orders
+      return "order failed, retcode " + (string)trade.ResultRetcode() + " " + trade.ResultRetcodeDescription();
+     }
+   blockReason = "";
+   scEntries++;
+   Log((dir > 0 ? "BUY " : "SELL ") + DoubleToString(lots, 2) + " lot, entry " + (string)scEntries + " of the basket, risk " + DoubleToString(perLot * lots, 2));
+   return "";
+  }
+
+void ScalperTick(const datetime bar, const bool newBar)
+  {
+   if(newBar) { scReady = false; scSignal = 0; scUsed = false; scSkip = ""; }
+   if(!scReady)
+     {
+      scReady = ScalperJudge(bar);
+      if(scReady && scSignal != 0)
+         lastSignal = (scSignal > 0 ? "BUY" : "SELL") + string(" @ ") + TimeToString(bar, TIME_DATE | TIME_MINUTES);
+     }
+
+   Basket b;
+   ReadBasket(b);
+   if(b.count == 0) { scEntries = 0; scPeak = 0; scClosing = ""; }
+   else
+     {
+      scEntries = MathMax(scEntries, b.count);
+      scPeak = MathMax(scPeak, b.profit);
+      if(scClosing == "")
+        {
+         scClosing = ScalperExit(b);
+         if(scClosing != "") { scRetryAt = 0; Log("Basket closed (" + scClosing + "): " + DoubleToString(b.profit, 2)); }
+        }
+      if(scClosing != "") { ScalperClose(); return; }
+     }
+
+   if(!scReady || scSignal == 0 || TimeCurrent() < scRetryAt) return;
+   if(b.count == 0)
+     {
+      if(scUsed || CountMyPositions() > 0) return;     // one basket per signal candle, none beside an AI trade
+     }
+   else
+     {
+      if(scSignal != b.dir || scEntries >= InpScMaxEntries) return;
+      if(b.count < scEntries) return;                  // a stop was hit: this basket gets no more entries
+      if(TimeCurrent() - b.last < InpScGapSec) return;
+      double price = SymbolInfoDouble(_Symbol, b.dir > 0 ? SYMBOL_ASK : SYMBOL_BID);
+      if((price - b.lastPrice) * b.dir < scATR * InpScAddATR) return;
+     }
+
+   string err = EntryBlock(b.count > 0);
+   if(err != "") blockReason = err;
+   else err = ScalperOpen(scSignal, b);
+   if(err == "") scUsed = true;
+   else if(err != scSkip) { scSkip = err; Log("Scalper entry skipped: " + err); }
+  }
+
+//+------------------------------------------------------------------+
 //| AI idea: wait for the entry price, then trade it through the     |
 //| same guards, lot size and risk checks as every other trade.      |
 //+------------------------------------------------------------------+
@@ -635,8 +863,10 @@ void OnTick()
    CheckIdea();
 
    datetime bar = iTime(_Symbol, sigTF, 0);
-   if(bar == 0 || bar == lastBar) return;
-   lastBar = bar;
+   bool newBar = bar != 0 && bar != lastBar;
+   if(newBar) lastBar = bar;
+   if(InpStrategy == STRAT_SCALP && lastBar != 0) ScalperTick(lastBar, newBar);
+   if(!newBar) return;
 
    if(isTester)
      {
@@ -646,6 +876,8 @@ void OnTick()
       btEquity[n] = Iso(TimeCurrent()) + "," + DoubleToString(AccountInfoDouble(ACCOUNT_BALANCE), 2) + "," +
                     DoubleToString(eq, 2) + "," + DoubleToString(btPeakEq > 0 ? (btPeakEq - eq) / btPeakEq * 100.0 : 0, 2);
      }
+
+   if(InpStrategy == STRAT_SCALP) return;              // done above, it works on every tick
 
    double sl = 0, tp = 0;
    string why = "";
@@ -672,7 +904,7 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
    if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != InpMagic) return;
 
    long entry = HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
-   if(entry == DEAL_ENTRY_IN) { tradesToday++; return; }
+   if(entry == DEAL_ENTRY_IN) { if(IsNewTrade(trans.deal)) tradesToday++; return; }
    if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY) return;
 
    ulong outDeal = trans.deal;
@@ -839,7 +1071,7 @@ void WriteStatus(const bool stopping)
          ",\"firm_max_pct\":" + DoubleToString(InpFirmMaxPct, 2) +
          ",\"firm_target_pct\":" + DoubleToString(InpFirmTargetPct, 2) +
          ",\"session\":\"" + (string)InpStartHour + ":00-" + (string)InpEndHour + ":00\"" +
-         ",\"lot_mode\":\"" + (InpUseFixedLot ? "fixed " + DoubleToString(InpFixedLot, 2) : "risk " + DoubleToString(InpRiskPct, 2) + "%") + "\"},";
+         ",\"lot_mode\":\"" + (InpStrategy == STRAT_SCALP ? "basket, max " + DoubleToString(InpMaxLot, 2) : InpUseFixedLot ? "fixed " + DoubleToString(InpFixedLot, 2) : "risk " + DoubleToString(InpRiskPct, 2) + "%") + "\"},";
    js += "\"positions\":[" + pos + "],";
    js += "\"log\":[" + logs + "]";
    js += "}";
@@ -880,7 +1112,8 @@ void WriteBacktest()
    string from = TimeToString(btFirstTime, TIME_DATE); StringReplace(from, ".", "-");
    string to   = TimeToString(endT, TIME_DATE);        StringReplace(to, ".", "-");
    bool rizzy = InpStrategy == STRAT_RIZZY;
-   string setup = rizzy ? "rizzy" + (string)InpBBPeriod + "-" + (string)InpPivotBars : "ema" + (string)InpFastEMA + "-" + (string)InpSlowEMA;
+   bool scalper = InpStrategy == STRAT_SCALP;
+   string setup = scalper ? "scalper-" + TfName(InpScBiasTF) : rizzy ? "rizzy" + (string)InpBBPeriod + "-" + (string)InpPivotBars : "ema" + (string)InpFastEMA + "-" + (string)InpSlowEMA;
    string runId = from + "_to_" + to + "_" + TfName(sigTF) + "_" + setup + "_" + _Symbol + "_" + (string)(GetTickCount() % 100000);
    string dir = InpFolder + "\\results\\" + runId;
    FolderCreate(InpFolder, FILE_COMMON);
@@ -918,7 +1151,17 @@ void WriteBacktest()
    js += "\"tag\":\"" + JsonEsc(InpRunTag) + "\",";
    js += "\"server\":\"" + JsonEsc(AccountInfoString(ACCOUNT_SERVER)) + "\",";
    // Parameter names are the portal's setting keys (portal/strategies.py)
-   string params = rizzy ?
+   string params = scalper ?
+         "\"bias_tf\":" + (string)(int)InpScBiasTF + ",\"fast_ema\":" + (string)InpFastEMA + ",\"slow_ema\":" + (string)InpSlowEMA +
+         ",\"atr_period\":" + (string)InpATRPeriod + ",\"sl_atr_mult\":" + DoubleToString(InpSLATRMult, 2) +
+         ",\"body_atr\":" + DoubleToString(InpScBodyATR, 2) + ",\"range_atr\":" + DoubleToString(InpScRangeATR, 2) +
+         ",\"spread_atr\":" + DoubleToString(InpScSpreadATR, 2) + ",\"max_entries\":" + (string)InpScMaxEntries +
+         ",\"entry_gap_sec\":" + (string)InpScGapSec + ",\"add_atr\":" + DoubleToString(InpScAddATR, 2) +
+         ",\"active_pct\":" + DoubleToString(InpScActivePct, 2) + ",\"entry_pct\":" + DoubleToString(InpScEntryPct, 2) +
+         ",\"basket_pct\":" + DoubleToString(InpScBasketPct, 2) + ",\"basket_stop_pct\":" + DoubleToString(InpScStopPct, 2) +
+         ",\"basket_target_pct\":" + DoubleToString(InpScTargetPct, 2) + ",\"trail_start_pct\":" + DoubleToString(InpScTrailPct, 2) +
+         ",\"trail_give_pct\":" + DoubleToString(InpScGivePct, 2) + ",\"basket_minutes\":" + (string)InpScMaxMinutes +
+         ",\"trend_exit\":" + (InpScTrendExit ? "true" : "false") : rizzy ?
          "\"bb_period\":" + (string)InpBBPeriod + ",\"pivot_bars\":" + (string)InpPivotBars +
          ",\"risk_in_swing\":" + (InpRiskInSwing ? "true" : "false") +
          ",\"early_exit\":" + (InpEarlyExit ? "true" : "false") + ",\"early_exit_pct\":" + DoubleToString(InpEarlyExitPct, 2) +
@@ -926,14 +1169,14 @@ void WriteBacktest()
          "\"fast_ema\":" + (string)InpFastEMA + ",\"slow_ema\":" + (string)InpSlowEMA +
          ",\"atr_period\":" + (string)InpATRPeriod + ",\"sl_atr_mult\":" + DoubleToString(InpSLATRMult, 2) +
          ",\"rr\":" + DoubleToString(InpRR, 2);
-   js += "\"strategy\":{\"name\":\"" + (rizzy ? "little-rizzy" : "ema-cross") + "\",\"version\":\"1.0\",\"params\":{\"timeframe\":\"" + EnumToString(sigTF) +
+   js += "\"strategy\":{\"name\":\"" + (scalper ? "gold-scalper" : rizzy ? "little-rizzy" : "ema-cross") + "\",\"version\":\"1.0\",\"params\":{\"timeframe\":\"" + EnumToString(sigTF) +
          "\",\"entry\":" + (string)(int)InpStrategy + "," + params +
          ",\"session\":\"" + (string)InpStartHour + "-" + (string)InpEndHour + "\"}},";
    js += "\"symbols\":[\"" + _Symbol + "\"],";
    js += "\"period\":{\"from\":\"" + from + "\",\"to\":\"" + to + "\"},";
    js += "\"initial_balance\":" + DoubleToString(initBal, 2) + ",";
    js += "\"prop_rules\":{\"max_trades_per_day\":" + (string)InpMaxTradesDay +
-         ",\"lot_mode\":\"" + (InpUseFixedLot ? "fixed" : "risk") + "\",\"lot_size\":{\"" + _Symbol + "\":" + DoubleToString(InpFixedLot, 2) + "}" +
+         ",\"lot_mode\":\"" + (scalper ? "basket" : InpUseFixedLot ? "fixed" : "risk") + "\",\"lot_size\":{\"" + _Symbol + "\":" + DoubleToString(InpFixedLot, 2) + "}" +
          ",\"max_daily_loss_pct\":" + DoubleToString(InpFirmDailyPct, 2) + ",\"max_drawdown_pct\":" + DoubleToString(InpFirmMaxPct, 2) +
          ",\"profit_target_pct\":" + DoubleToString(InpFirmTargetPct, 2) + "},";
    js += "\"metrics\":{\"net_profit\":" + DoubleToString(net, 2) +

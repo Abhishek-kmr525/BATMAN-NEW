@@ -40,7 +40,7 @@ from flask import Flask, abort, jsonify, request, send_from_directory, session
 
 from ai import AiDesk, AiError
 from news import News
-from strategies import DEFAULT_PARAMS, FIELDS, StrategyError, StrategyStore, tester_inputs
+from strategies import DEFAULT_PARAMS, FIELDS, StrategyError, StrategyStore, check_timeframes, tester_inputs
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent
@@ -755,6 +755,7 @@ def api_tester_run():
         strategy = STORE.get(b["strategy_id"])
         if not strategy:
             return err("This strategy no longer exists")
+        check_timeframes(strategy["params"], tfs)
         strategy = STORE.snapshot(strategy)                        # a later edit must not change a queued run
     close_mt5 = MT5_ALWAYS_ON or b.get("close_mt5") is True
     with JOBS_LOCK:

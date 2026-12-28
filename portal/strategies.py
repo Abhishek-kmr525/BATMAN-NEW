@@ -25,18 +25,36 @@ from pathlib import Path
 MAX_STRATEGIES = 200
 
 # Entry rules: the numbers of ENUM_STRATEGY in BatmanGold.mq5
-EMA, RIZZY = 0, 1
+EMA, RIZZY, SCALP = 0, 1, 2
+
+# MT5's number (ENUM_TIMEFRAMES) and the minutes of each timeframe
+MT5_TF = {"M1": 1, "M5": 5, "M15": 15, "M30": 30, "H1": 16385, "H4": 16388, "D1": 16408}
+TF_MINUTES = {"M1": 1, "M5": 5, "M15": 15, "M30": 30, "H1": 60, "H4": 240, "D1": 1440}
 
 # One row per editable EA input. `input` is the name in BatmanGold.mq5 and the
-# defaults are the EA's own. `show_if` only affects the form: the values other
-# settings must have for this one to matter.
+# defaults are the EA's own. `show_if` only affects the form: the value (or
+# one of the values) other settings must have for this one to matter.
 FIELDS = [
     dict(key="entry", input="InpStrategy", group="Entry", label="Entry rule", type="choice", default=EMA,
-         options=[[EMA, "EMA crossover"], [RIZZY, "Little Rizzy"]]),
+         options=[[EMA, "EMA crossover"], [RIZZY, "Little Rizzy"], [SCALP, "Gold Scalper"]]),
     dict(key="fast_ema", input="InpFastEMA", group="Entry", label="Fast EMA", type="int", default=20, min=2, max=500,
-         show_if=dict(entry=EMA)),
+         show_if=dict(entry=[EMA, SCALP])),
     dict(key="slow_ema", input="InpSlowEMA", group="Entry", label="Slow EMA", type="int", default=50, min=3, max=1000,
-         show_if=dict(entry=EMA)),
+         show_if=dict(entry=[EMA, SCALP])),
+    dict(key="bias_tf", input="InpScBiasTF", group="Entry", label="Trend timeframe (for the EMAs)", type="choice", default=MT5_TF["M5"],
+         options=[[MT5_TF[t], t] for t in ("M1", "M5", "M15", "M30", "H1")], show_if=dict(entry=SCALP)),
+    dict(key="body_atr", input="InpScBodyATR", group="Entry", label="Signal candle body (× ATR)", type="float", default=0.55, min=0, max=10,
+         show_if=dict(entry=SCALP)),
+    dict(key="range_atr", input="InpScRangeATR", group="Entry", label="Signal candle high-low (× ATR)", type="float", default=0.75, min=0, max=10,
+         show_if=dict(entry=SCALP)),
+    dict(key="spread_atr", input="InpScSpreadATR", group="Entry", label="Max spread (× ATR)", type="float", default=0.12, min=0.01, max=5,
+         show_if=dict(entry=SCALP)),
+    dict(key="max_entries", input="InpScMaxEntries", group="Entry", label="Max entries in one basket", type="int", default=8, min=1, max=30,
+         show_if=dict(entry=SCALP)),
+    dict(key="entry_gap_sec", input="InpScGapSec", group="Entry", label="Seconds between entries", type="int", default=15, min=1, max=3600,
+         show_if=dict(entry=SCALP)),
+    dict(key="add_atr", input="InpScAddATR", group="Entry", label="Add after a move of (× ATR)", type="float", default=0.2, min=0, max=10,
+         show_if=dict(entry=SCALP)),
     dict(key="bb_period", input="InpBBPeriod", group="Entry", label="Bollinger middle line", type="int", default=20, min=2, max=500,
          show_if=dict(entry=RIZZY)),
     dict(key="pivot_bars", input="InpPivotBars", group="Entry", label="Swing: bars on each side", type="int", default=5, min=1, max=50,
@@ -44,9 +62,21 @@ FIELDS = [
     dict(key="risk_in_swing", input="InpRiskInSwing", group="Entry", label="Skip if stop is wider than the swing", type="bool", default=True,
          show_if=dict(entry=RIZZY)),
     dict(key="atr_period", input="InpATRPeriod", group="Exit", label="ATR period", type="int", default=14, min=2, max=200,
-         show_if=dict(entry=EMA)),
+         show_if=dict(entry=[EMA, SCALP])),
     dict(key="sl_atr_mult", input="InpSLATRMult", group="Exit", label="Stop-loss (× ATR)", type="float", default=1.5, min=0.1, max=20,
-         show_if=dict(entry=EMA)),
+         show_if=dict(entry=[EMA, SCALP])),
+    dict(key="basket_stop_pct", input="InpScStopPct", group="Exit", label="Basket stop (% of active capital)", type="float", default=1.5, min=0.05, max=10,
+         show_if=dict(entry=SCALP)),
+    dict(key="basket_target_pct", input="InpScTargetPct", group="Exit", label="Basket target (% of active capital)", type="float", default=1.0, min=0.05, max=20,
+         show_if=dict(entry=SCALP)),
+    dict(key="trail_start_pct", input="InpScTrailPct", group="Exit", label="Protect profit from (% of active capital)", type="float", default=0.6, min=0.01, max=20,
+         show_if=dict(entry=SCALP)),
+    dict(key="trail_give_pct", input="InpScGivePct", group="Exit", label="Close after giving back (% of active capital)", type="float", default=0.3, min=0.01, max=20,
+         show_if=dict(entry=SCALP)),
+    dict(key="basket_minutes", input="InpScMaxMinutes", group="Exit", label="Close basket after minutes (0 = never)", type="int", default=30, min=0, max=1440,
+         show_if=dict(entry=SCALP)),
+    dict(key="trend_exit", input="InpScTrendExit", group="Exit", label="Close when the trend turns", type="bool", default=True,
+         show_if=dict(entry=SCALP)),
     dict(key="rr", input="InpRR", group="Exit", label="Take-profit (× stop)", type="float", default=2.0, min=0.1, max=20,
          show_if=dict(entry=EMA)),
     dict(key="early_exit", input="InpEarlyExit", group="Exit", label="Early exit", type="bool", default=True,
@@ -57,14 +87,21 @@ FIELDS = [
          show_if=dict(entry=RIZZY)),
     dict(key="rizzy_rr", input="InpRizzyRR", group="Exit", label="Full target (× stop)", type="float", default=2.0, min=0.1, max=20,
          show_if=dict(entry=RIZZY, custom_rr=True)),
-    dict(key="use_fixed_lot", input="InpUseFixedLot", group="Position size", label="Fixed lot size", type="bool", default=True),
+    dict(key="use_fixed_lot", input="InpUseFixedLot", group="Position size", label="Fixed lot size", type="bool", default=True,
+         show_if=dict(entry=[EMA, RIZZY])),
     dict(key="fixed_lot", input="InpFixedLot", group="Position size", label="Lot size", type="float", default=0.10, min=0.01, max=100,
-         show_if=dict(use_fixed_lot=True)),
+         show_if=dict(entry=[EMA, RIZZY], use_fixed_lot=True)),
     dict(key="risk_pct", input="InpRiskPct", group="Position size", label="Risk per trade %", type="float", default=0.5, min=0.01, max=5,
-         show_if=dict(use_fixed_lot=False)),
-    dict(key="max_risk_pct", input="InpMaxRiskPct", group="Position size", label="Skip trade above risk %", type="float", default=1.0, min=0.01, max=5),
-    dict(key="max_lot", input="InpMaxLot", group="Position size", label="Maximum lot", type="float", default=1.0, min=0.01, max=100),
-    dict(key="max_trades_day", input="InpMaxTradesDay", group="Guards", label="Max trades per day", type="int", default=3, min=1, max=20),
+         show_if=dict(entry=[EMA, RIZZY], use_fixed_lot=False)),
+    dict(key="active_pct", input="InpScActivePct", group="Position size", label="Active capital (% of balance)", type="float", default=50, min=1, max=100,
+         show_if=dict(entry=SCALP)),
+    dict(key="entry_pct", input="InpScEntryPct", group="Position size", label="Margin per entry (% of active capital)", type="float", default=1.0, min=0.01, max=100,
+         show_if=dict(entry=SCALP)),
+    dict(key="basket_pct", input="InpScBasketPct", group="Position size", label="Margin per basket (% of active capital)", type="float", default=8.0, min=0.01, max=100,
+         show_if=dict(entry=SCALP)),
+    dict(key="max_risk_pct", input="InpMaxRiskPct", group="Position size", label="Max risk of a trade or basket %", type="float", default=1.0, min=0.01, max=5),
+    dict(key="max_lot", input="InpMaxLot", group="Position size", label="Maximum lot (scalper: whole basket)", type="float", default=1.0, min=0.01, max=100),
+    dict(key="max_trades_day", input="InpMaxTradesDay", group="Guards", label="Max trades per day (scalper: baskets)", type="int", default=3, min=1, max=100),
     dict(key="daily_stop_pct", input="InpDailyStopPct", group="Guards", label="Daily stop %", type="float", default=3.0, min=0.1, max=5),
     dict(key="max_stop_pct", input="InpMaxStopPct", group="Guards", label="Total drawdown stop %", type="float", default=8.0, min=0.1, max=10),
     dict(key="start_hour", input="InpStartHour", group="Session (server time)", label="Start hour", type="int", default=9, min=0, max=23),
@@ -80,6 +117,9 @@ PRESETS = {
     # Sized by risk: the stop is a swing high/low, so its distance differs a lot from trade to trade
     "little-rizzy": dict(name="Little Rizzy", description="Close crosses the Bollinger middle line. Stop at the last swing, exit at 50% of the swing size.",
                          symbol="XAUUSD", timeframes=["M15"], params=dict(DEFAULT_PARAMS, entry=RIZZY, use_fixed_lot=False)),
+    "gold-scalper": dict(name="Gold Scalper", description="Many very small entries with a fast move, closed together as one basket. A full basket can lose at most 0.75% of the balance at its stops.",
+                         symbol="XAUUSD", timeframes=["M1"],
+                         params=dict(DEFAULT_PARAMS, entry=SCALP, fast_ema=9, slow_ema=21, sl_atr_mult=5.0, max_lot=2.0, max_trades_day=20)),
 }
 
 
@@ -116,17 +156,32 @@ def clean_params(raw):
     if not isinstance(raw, dict):
         raise StrategyError("Settings are missing")
     p = {f["key"]: _clean_value(f, raw.get(f["key"], f["default"])) for f in FIELDS}
-    if p["entry"] == EMA and p["fast_ema"] >= p["slow_ema"]:
+    if p["entry"] in (EMA, SCALP) and p["fast_ema"] >= p["slow_ema"]:
         raise StrategyError("Fast EMA must be smaller than Slow EMA")
     if p["start_hour"] >= p["end_hour"]:
         raise StrategyError("Start hour must be before End hour")
     if p["daily_stop_pct"] > p["max_stop_pct"]:
         raise StrategyError("Daily stop cannot be larger than the total drawdown stop")
+    if p["entry"] == SCALP:                # sizes a basket, not a trade
+        if p["active_pct"] * p["basket_stop_pct"] / 100 > p["max_risk_pct"]:
+            raise StrategyError("The basket stop is larger than the max risk of a basket")
+        if p["entry_pct"] > p["basket_pct"]:
+            raise StrategyError("Margin per entry cannot be larger than margin per basket")
+        return p
     if p["use_fixed_lot"] and p["fixed_lot"] > p["max_lot"]:
         raise StrategyError("Lot size cannot be larger than Maximum lot")
     if not p["use_fixed_lot"] and p["risk_pct"] > p["max_risk_pct"]:
         raise StrategyError("Risk per trade cannot be larger than the risk at which trades are skipped")
     return p
+
+
+def check_timeframes(params, timeframes):
+    """The scalper reads its trend from a timeframe that must not be shorter than the one it trades."""
+    if params["entry"] != SCALP:
+        return
+    trend = next(t for t, n in MT5_TF.items() if n == params["bias_tf"])
+    if any(TF_MINUTES[t] > TF_MINUTES[trend] for t in timeframes):
+        raise StrategyError(f"Gold Scalper reads the trend from {trend}, so it can only trade on {trend} or shorter")
 
 
 def tester_inputs(params):
@@ -201,8 +256,10 @@ class StrategyStore:
         tfs = raw.get("timeframes")
         if not isinstance(tfs, list) or not tfs or any(t not in self.timeframes for t in tfs):
             raise StrategyError("Pick one or more timeframes")
+        params = clean_params(raw.get("params"))
+        check_timeframes(params, tfs)
         return dict(name=name, description=description, symbol=symbol,
-                    timeframes=[t for t in self.timeframes if t in tfs], params=clean_params(raw.get("params")))
+                    timeframes=[t for t in self.timeframes if t in tfs], params=params)
 
     def _new(self, raw, others=()):
         now = time.time()
