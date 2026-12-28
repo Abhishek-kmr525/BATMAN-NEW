@@ -18,6 +18,8 @@ Two files in the store folder:
     ai_ideas.json  the latest ideas and how each one ended
 """
 
+import datetime as dt
+import hashlib
 import json
 import math
 import os
@@ -28,6 +30,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # Each job can have its own service, key and model
 JOBS = {
@@ -38,11 +41,24 @@ JOBS = {
 PROVIDERS = {
     "openai": dict(label="ChatGPT (OpenAI)", key_url="https://platform.openai.com/api-keys",
                    cost="Paid. OpenAI asks for at least $5 credit first. GPT-6 Luna costs well under 1 cent for one research.",
-                   models=["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"]),
+                   usage_url="https://platform.openai.com/settings/organization/billing/overview",
+                   models=["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol"], light="gpt-6-luna"),
     "gemini": dict(label="Gemini (Google)", key_url="https://aistudio.google.com/apikey",
-                   cost="Free with a daily limit, no card needed. On the free plan Google may use what is sent to improve its products.",
-                   models=["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"]),
+                   cost="Free, no card needed: about 20 requests a day with a Flash model, 500 with Flash-Lite. On the free plan Google may use what is sent to improve its products.",
+                   models=["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"],
+                   usage_url="https://aistudio.google.com/rate-limit", light="gemini-3.5-flash-lite"),
 }
+# What a key has used is counted here, because neither service tells it for a normal key.
+# Gemini, free plan: requests per day and model. Google publishes no table; these were measured in October 2026.
+# The first "limit reached" answer from Google brings the real number, which then replaces the estimate.
+FREE_PER_DAY = (("flash-lite", 500), ("flash", 20))
+# OpenAI: dollars per 1 million tokens (in, out), December 2026, to estimate how much credit is gone
+PRICES = {"gpt-6.3-astra": (8, 40), "gpt-6.2-astra": (8, 40), "gpt-6-astra": (10, 50), "gpt-6.2-sol": (2, 10), "gpt-6.1-sol": (2, 10),
+          "gpt-6-sol": (2, 10), "gpt-6.1-terra": (1, 5), "gpt-6-luna": (0.1, 0.5), "gpt-5.6-sol": (5, 30), "gpt-5.6-terra": (2, 12),
+          "gpt-5.6-luna": (0.2, 1.2), "gpt-5.5": (5, 30), "gpt-5.4": (2.5, 15), "gpt-5.4-mini": (0.75, 4.5), "gpt-5.4-nano": (0.2, 1.25),
+          "gpt-5.2": (1.75, 14), "gpt-5.1": (1.25, 10), "gpt-4.1": (2, 8), "gpt-4.1-mini": (0.4, 1.6), "gpt-4o": (2.5, 10), "gpt-4o-mini": (0.15, 0.6)}
+CREDIT = 5.0                      # dollars, until the user types what they really added
+KEY_STARTS = {"openai": ("sk-",), "gemini": ("AIza", "AQ.")}      # a key says itself which service it is for
 KEY_RE = re.compile(r"^[\x21-\x7e]{20,300}$")
 NOT_TEXT = re.compile(r"audio|realtime|image|transcribe|translate|tts|live|embedding|robotics|computer|search|codex|chat")
 NO_CREDIT = {"insufficient_quota", "credit_balance_exhausted", "organization_usage_limit_exceeded",
@@ -89,7 +105,12 @@ Say "unclear" when the news does not point one way. Use only what is given. {UNT
 
 
 class AiError(ValueError):
-    """Something the user should read; the text is shown on the page and never holds a key."""
+    """Something the user should read; the text is shown on the page and never holds a key.
+    no_credit: the paid credit is gone. day_limit: the number of requests a day that was reached."""
+
+    def __init__(self, text, no_credit=False, day_limit=None):
+        super().__init__(text)
+        self.no_credit, self.day_limit = no_credit, day_limit
 
 
 # ---------------------------------------------------------------- AI services
@@ -124,11 +145,14 @@ def _request(provider, key, path, body=None, timeout=30):
     err = err if isinstance(err, dict) else {}
     details = [d.get("reason") for d in err.get("details") or [] if isinstance(d, dict)]
     if status == 401 or "API_KEY_INVALID" in details:
-        raise AiError(f"{name} does not accept this key. Copy it again, or make a new one.")
+        raise AiError(f"{name} does not accept this key. Copy the whole key with the copy button there, or make a new one.")
     if status == 403:
         raise AiError(f"{name} does not allow this key to do that. Make a new key with all permissions.")
     if status == 429 and err.get("code") in NO_CREDIT:
-        raise AiError(f"{name}: no credit left, or your spending limit is reached. Add credit in your OpenAI account under Billing.")
+        raise AiError(f"{name}: no credit left, or your spending limit is reached. Add credit in your OpenAI account under Billing.", no_credit=True)
+    day = _day_limit(err)
+    if status == 429 and day is not None:
+        raise AiError(f"{name}: the {day} requests for today are used up. Pick another model, or wait until tomorrow.", day_limit=day)
     if status == 429:
         raise AiError(f"{name}: the limit for now is used up. Try again later.")
     if status == 404:
@@ -136,6 +160,15 @@ def _request(provider, key, path, body=None, timeout=30):
     if status == 0:
         raise AiError(f"{name} did not answer. Try again in a few minutes.")
     raise AiError(f"{name} answered with error {status}. Try again later or pick another model.")
+
+
+def _day_limit(err):
+    """Requests a day, when that is the limit a Gemini error names, else None."""
+    for d in err.get("details") or []:
+        for v in (d.get("violations") or []) if isinstance(d, dict) else []:
+            if "RequestsPerDay" in str(v.get("quotaId")) and str(v.get("quotaValue")).isdigit():
+                return int(v["quotaValue"])
+    return None
 
 
 def list_models(provider, key):
@@ -148,13 +181,21 @@ def list_models(provider, key):
     return sorted((i for i in ids if i.startswith("gemini-") and not NOT_TEXT.search(i)), reverse=True)
 
 
-def ask(job, prompt, data, schema):
-    """One question with an answer in the form of `schema`."""
+def default_model(job, provider, models):
+    """The first of our preferred models that the key may use. News reading takes the light one."""
+    p = PROVIDERS[provider]
+    return next((m for m in ([p["light"]] if job == "news" else []) + p["models"] if m in models), models[0])
+
+
+def ask(job, prompt, data, schema, tokens=None):
+    """One question with an answer in the form of `schema`. `tokens`: a dict that gets what OpenAI will bill."""
     provider, text = job["provider"], json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     if provider == "openai":
         r = _request(provider, job["key"], "responses", dict(
             model=job["model"], instructions=prompt, input=text, store=False, max_output_tokens=16000,
             text=dict(format=dict(type="json_schema", name="answer", strict=True, schema=schema))), ANSWER_TIMEOUT)
+        if tokens is not None:
+            tokens.update({k: r.get("usage", {}).get(k) or 0 for k in ("input_tokens", "output_tokens")})
         parts = [c for o in r.get("output", []) if o.get("type") == "message" for c in o.get("content", [])]
         done, out = r.get("status") == "completed", "".join(c.get("text", "") for c in parts if c.get("type") == "output_text")
     else:
@@ -172,6 +213,43 @@ def ask(job, prompt, data, schema):
     if not isinstance(answer, dict) or any(k not in answer for k in schema["required"]):
         raise AiError(f"{PROVIDERS[provider]['label']} gave no complete answer. Try again.")
     return answer
+
+
+# ---------------------------------------------------------------- how much of a key is used
+
+def google_day(now):
+    """Google's day, which starts at midnight in California: (its date, when the next one starts)."""
+    try:
+        zone = ZoneInfo("America/Los_Angeles")
+    except ZoneInfoNotFoundError:                             # Windows without tzdata: an hour off in summer
+        zone = dt.timezone(dt.timedelta(hours=-8))
+    today = dt.datetime.fromtimestamp(now, zone).date()
+    return today.isoformat(), dt.datetime.combine(today + dt.timedelta(days=1), dt.time(), zone).timestamp()
+
+
+def key_mark(key):
+    """Names a key in the use counts without showing it."""
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def price(model):
+    """(in, out) dollars per 1 million tokens, also for a dated name such as gpt-6-luna-2026-10-01."""
+    return PRICES.get(re.sub(r"-\d{4}-\d\d-\d\d$", "", model))
+
+
+def key_usage(job, uses, now):
+    """What the page shows for a key. Gemini: requests today. OpenAI: dollars of the credit."""
+    use = uses.get(key_mark(job["key"]), {})
+    if job["provider"] == "openai":
+        limit = use.get("credit", CREDIT)
+        used = limit if use.get("empty") else min(limit, use.get("spent", 0))
+        return dict(kind="money", used=round(used, 4), limit=limit, estimate=not use.get("empty"),
+                    empty=bool(use.get("empty")), unpriced=price(job["model"]) is None)
+    day, reset = google_day(now)
+    count = use.get("models", {}).get(job["model"], {})
+    known = count.get("limit")
+    limit = known or next((n for part, n in FREE_PER_DAY if part in job["model"]), None)
+    return dict(kind="requests", used=count.get("n", 0) if count.get("day") == day else 0, limit=limit, estimate=not known, reset_at=reset)
 
 
 # ---------------------------------------------------------------- prices and checks
@@ -294,7 +372,7 @@ class AiDesk:
         os.replace(tmp, path)
 
     def _settings(self):
-        return {"jobs": {}, "every_hours": 0, "auto": None, "runs": [], **self._read(self.file, {})}
+        return {"jobs": {}, "every_hours": 0, "auto": None, "runs": [], "uses": {}, **self._read(self.file, {})}
 
     def _save(self, s):
         self._write(self.file, json.dumps(s, indent=2))
@@ -313,6 +391,7 @@ class AiDesk:
         provider, key, model = raw.get("provider"), str(raw.get("key") or "").strip(), raw.get("model")
         if name not in JOBS or provider not in PROVIDERS:
             raise AiError("Pick a service")
+        provider = next((p for p, starts in KEY_STARTS.items() if key.startswith(starts)), provider)
         old = self._settings()["jobs"].get(name)
         if not key:
             if not old or old["provider"] != provider:
@@ -320,15 +399,30 @@ class AiDesk:
             key = old["key"]
         elif not KEY_RE.match(key):
             raise AiError("This does not look like an API key")
+        credit = raw.get("credit")
+        if credit is not None and (isinstance(credit, bool) or not isinstance(credit, (int, float)) or not 1 <= credit <= 10000):
+            raise AiError("Credit must be 1 to 10,000 dollars")
         models = list_models(provider, key)
         if not models:
             raise AiError("This key works, but it has no model that can do this")
         if model not in models:
-            model = next((m for m in PROVIDERS[provider]["models"] if m in models), models[0])
+            model = default_model(name, provider, models)
         with self.lock:
             s = self._settings()
             s["jobs"][name] = dict(provider=provider, key=key, model=model, models=models)
+            self._lend_key(s)
+            if provider == "openai" and credit is not None:
+                use = s["uses"].setdefault(key_mark(key), {})
+                if credit != use.get("credit", CREDIT):
+                    use.update(credit=round(float(credit), 2), empty=False)
             self._save(s)
+
+    @staticmethod
+    def _lend_key(s):
+        """Trade research cannot do without a key, so it starts with the one of News reading."""
+        news = s["jobs"].get("news")
+        if news and "research" not in s["jobs"]:
+            s["jobs"]["research"] = dict(news, model=default_model("research", news["provider"], news["models"]))
 
     def delete_job(self, name):
         with self.lock:
@@ -380,6 +474,10 @@ class AiDesk:
             s, ideas = self._settings(), self._ideas()
         jobs = {n: dict(j, **{k: s["jobs"][n][k] for k in ("provider", "model", "models")} if n in s["jobs"] else {},
                         has_key=n in s["jobs"]) for n, j in JOBS.items()}
+        for n, j in s["jobs"].items():
+            jobs[n]["usage"] = key_usage(j, s["uses"], time.time())
+            # the same key and model has one limit, whatever it is used for
+            jobs[n]["shares"] = next((o for o, k in s["jobs"].items() if o < n and (k["key"], k["model"]) == (j["key"], j["model"])), None)
         try:
             self._ready()
             not_ready = None
@@ -422,6 +520,39 @@ class AiDesk:
             raise AiError(f"{MAX_RUNS_DAY} researches in 24 hours is the limit. Try again later.")
         return s, self._market()
 
+    def _count(self, job, tokens=None, error=None):
+        """Add one request (no arguments), or what came back from it, to the use of the job's key."""
+        with self.lock:
+            s = self._settings()
+            use = s["uses"].setdefault(key_mark(job["key"]), {})
+            if job["provider"] == "openai":
+                cost = price(job["model"])
+                if tokens and cost:
+                    use["spent"] = use.get("spent", 0) + (tokens["input_tokens"] * cost[0] + tokens["output_tokens"] * cost[1]) / 1e6
+                if tokens or error:
+                    use["empty"] = bool(error and error.no_credit)
+            else:
+                m, day = use.setdefault("models", {}).setdefault(job["model"], {}), google_day(time.time())[0]
+                if m.get("day") != day:
+                    m.update(day=day, n=0)
+                if error is None and tokens is None:
+                    m["n"] += 1
+                elif error and error.day_limit is not None:
+                    m.update(n=error.day_limit, limit=error.day_limit)
+            self._save(s)
+
+    def _ask(self, job, prompt, data, schema):
+        """ask(), and keep count of what it uses."""
+        tokens = {}
+        self._count(job)
+        try:
+            answer = ask(job, prompt, data, schema, tokens)
+        except AiError as e:
+            self._count(job, tokens, e)
+            raise
+        self._count(job, tokens)
+        return answer
+
     def research(self):
         """Ask the AI once and save the idea. Runs in the background thread."""
         s, m = self._ready()
@@ -438,7 +569,7 @@ class AiDesk:
         note, read = f"No fresh news from: {', '.join(news['late'])}." if news["late"] else None, None
         if "news" in s["jobs"] and (news["items"] or news["events"]):
             try:
-                read = ask(s["jobs"]["news"], NEWS_PROMPT, dict(now_utc=utc(m["time"]), **news), NEWS_SCHEMA)
+                read = self._ask(s["jobs"]["news"], NEWS_PROMPT, dict(now_utc=utc(m["time"]), **news), NEWS_SCHEMA)
             except AiError as e:
                 note = f"{note or ''} News reading did not work: {e}".strip()
         data = dict(now_utc=utc(m["time"]), symbol=m["symbol"], bid=m["bid"], ask=m["ask"],
@@ -446,7 +577,7 @@ class AiDesk:
                     candles={tf: [[utc(c[0]), *c[1:5]] for c in m["candles"][tf]] for tf in ("M15", "H1", "H4", "D1")},
                     economic_events=news["events"], sources_not_updated=news["late"], **(dict(news_summary=read) if read else dict(headlines=news["items"])))
         job = s["jobs"]["research"]
-        idea = check_idea(ask(job, IDEA_PROMPT, data, IDEA_SCHEMA), m)
+        idea = check_idea(self._ask(job, IDEA_PROMPT, data, IDEA_SCHEMA), m)
         at = time.time()
         idea.update(id=secrets.token_hex(4), at=at, symbol=m["symbol"], price=m["bid"], provider=job["provider"], model=job["model"],
                     headlines=len(news["items"]), news=dict(bias=_words(read["gold_bias"], 10), summary=_words(read["summary"], 600)) if read else None,
@@ -571,4 +702,12 @@ class AiDesk:
             self.wake.clear()
 
     def start(self):
+        try:
+            saved = self._read(self.file, {})
+            if saved and "uses" not in saved:                 # written by the first version, which left research without a key
+                s = self._settings()
+                self._lend_key(s)
+                self._save(s)
+        except (OSError, ValueError):
+            pass                                              # a damaged file: the page says that it cannot be read
         threading.Thread(target=self.run, daemon=True, name="ai-desk").start()
