@@ -23,8 +23,8 @@ if curl -fs http://127.0.0.1:8050/api/auth/state | grep -Eq '"has_passcode": *fa
     echo "Set the portal's passcode first, or the first visitor could choose it."; exit 1
 fi
 
-# PUBLIC_IP and PUBLIC_TLS=internal (a self-signed certificate) are for tests
-IP="${PUBLIC_IP:-}"
+# PUBLIC_IP, PUBLIC_TLS=internal (a self-signed certificate) and PUBLIC_PORT are for tests
+IP="${PUBLIC_IP:-}"; PORT="${PUBLIC_PORT:-443}"
 if [ -z "$IP" ]; then
     token=$(curl -fsS -m 5 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)
     IP=$(curl -fsS -m 5 -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/meta-data/public-ipv4)
@@ -63,7 +63,7 @@ sudo tee "$CONF.new" >/dev/null <<CADDY
 {
 	default_sni $IP
 }
-https://$IP {
+https://$IP:$PORT {
 	$TLS
 	basic_auth {
 		batman $hash
@@ -79,5 +79,7 @@ sudo caddy validate --adapter caddyfile --config "$CONF.new" >/dev/null 2>&1 || 
 sudo mv "$CONF.new" "$CONF"
 sudo systemctl enable -q caddy
 sudo systemctl restart caddy
+sleep 3
+systemctl is-active -q caddy || { echo "Caddy stopped again, perhaps because another program uses port 80 or $PORT: journalctl -u caddy"; exit 1; }
 echo "Public address: https://$IP   Login: $LOGIN"
 echo "If it does not open: ports 80 and 443 in the AWS security group, then journalctl -u caddy"

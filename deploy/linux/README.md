@@ -40,7 +40,7 @@ Run the EA on **one computer per account**. If it already runs on another comput
 
 ## How updates work
 
-`batman-update.timer` runs `update.sh` every minute. New commits on the followed branch are installed, and code that does not start is undone. A changed EA reaches MT5 only if it compiles, and an EA that is on a chart then restarts with the new version. Nothing is updated during a portal backtest.
+`batman-update.timer` runs `update.sh` every minute. New commits on the followed branch are installed, and code that does not start is undone. A changed EA reaches MT5 only if it compiles. If the EA is on a chart, MT5 is then closed and opened once so that it loads the new version; this waits while a trade or an AI idea is open. Nothing is updated during a portal backtest.
 
 So **anything merged into that branch is live on the server within a minute or two**. The branch is named in `~/batman/branch`.
 

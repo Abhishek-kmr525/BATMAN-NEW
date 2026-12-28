@@ -11,7 +11,7 @@ permissions:
 jobs:
   setup:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       BRANCH: ${{ github.head_ref }}
     steps:
@@ -29,12 +29,12 @@ jobs:
 
       - name: The public address asks for the password first
         run: |
-          export PUBLIC_IP=$(hostname -I | awk '{print $1}') PUBLIC_TLS=internal
+          export PUBLIC_IP=$(hostname -I | awk '{print $1}') PUBLIC_TLS=internal PUBLIC_PORT=8443   # some GitHub machines use 443 themselves
           public=~/batman/app/deploy/linux/public.sh
           ! bash $public                                       # refuses while anyone could still choose the passcode
           curl -fs -H 'Content-Type: application/json' -d '{"code":"1234"}' http://127.0.0.1:8050/api/auth/setup
           bash $public
-          code() { curl -sk -o /dev/null -w '%{http_code}' "$@" "https://$PUBLIC_IP/healthz"; }
+          code() { curl -sk -o /dev/null -w '%{http_code}' "$@" "https://$PUBLIC_IP:8443/healthz"; }
           for _ in $(seq 30); do [ "$(code)" = 401 ] && break; sleep 2; done     # Caddy first makes its own certificate
           pw=$(sed -n 's/^Password: //p' ~/batman/portal-login.txt); echo "::add-mask::$pw"
           [ "$(code)" = 401 ]; [ "$(code -u batman:wrong)" = 401 ]; [ "$(code -u "batman:$pw")" = 200 ]
@@ -56,6 +56,23 @@ jobs:
           for _ in $(seq 40); do [ -f ~/batman/bad-commit ] && break; sleep 5; done; sleep 5
           [ "$(git -C $app rev-parse HEAD)" = "$good" ]
           curl -fs http://127.0.0.1:8050/healthz; pgrep -f terminal64.exe
+
+      - name: A new EA is loaded, but not while a trade is open
+        run: |
+          # No account here, so a status file stands in for the EA on a chart
+          live=$(echo ~/batman/mt5/drive_c/users/$USER/AppData/Roaming/MetaQuotes/Terminal/Common/Files/batman/live); mkdir -p "$live"
+          pid() { pgrep -of terminal64.exe; }
+          status() { echo "{\"state\":\"running\",\"positions\":[$1]}" > "$live/status.json"; }
+          before=$(pid); status '{}'
+          cd /tmp/work; git revert --no-edit HEAD
+          echo '// harmless' >> mt5/Experts/BatmanGold.mq5; git commit -qam ea; git push -q
+          for _ in $(seq 60); do status '{}'; [ -f ~/batman/ea-reload ] && break; sleep 5; done
+          [ -f ~/batman/ea-reload ]
+          for _ in $(seq 20); do status '{}'; sleep 5; done
+          [ "$(pid)" = "$before" ]; [ -f ~/batman/ea-reload ]
+          for _ in $(seq 40); do status ''; [ -f ~/batman/ea-reload ] || break; sleep 5; done
+          sleep 10; [ ! -f ~/batman/ea-reload ]; [ -n "$(pid)" ]; [ "$(pid)" != "$before" ]
+          journalctl -u batman-update --no-pager | grep 'MT5 started again'
 
       - name: Logs and a picture of the desktop
         if: always()
