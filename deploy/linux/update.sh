@@ -45,7 +45,7 @@ compile() {
 }
 
 update_ea() {
-    local trade mql key
+    local trade mql key new_ea=
     MT5="$WINEPREFIX/drive_c/Program Files/MetaTrader 5"
     # MT5's data folder: beside the program, or under AppData. It is complete once Trade.mqh is there.
     trade=$(find "$WINEPREFIX/drive_c" -path '*/MQL5/Include/Trade/Trade.mqh' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)
@@ -57,14 +57,58 @@ update_ea() {
     mkdir -p "$BASE/build" "$mql/Experts"
     ln -sfn "$mql" "$BASE/build/MQL5"     # MetaEditor cuts an include path from Wine at its first space
     cp "$EA" "$BASE/build/"
+    cmp -s "$EA" "$mql/Experts/BatmanGold.mq5" || new_ea=1
     if compile "$BASE/build" && cp "$EA" "$mql/Experts/" && compile "$mql/Experts"; then
         echo "BatmanGold EA compiled into $mql/Experts"
+        [ -z "$new_ea" ] || touch "$BASE/ea-reload"
     else
         echo "BatmanGold EA NOT updated"
     fi
     echo "$key" > "$BASE/ea-state"        # a failure is not retried until the EA or this script changes
 }
 
+# What the EA on the chart is doing, from the status file it writes: none, busy (a trade or AI idea is open) or free
+ea_now() {
+    "$PY" - "$WINEPREFIX" <<'EOF'
+import json, sys, time
+from pathlib import Path
+files = Path(sys.argv[1]).glob("drive_c/users/*/AppData/Roaming/MetaQuotes/Terminal/Common/Files/batman/live/status.json")
+f = max(files, key=lambda p: p.stat().st_mtime, default=None)
+if f is None or time.time() - f.stat().st_mtime > 60:
+    print("none")
+else:
+    try:
+        s = json.loads(f.read_text(encoding="utf-8", errors="replace"))
+        print("busy" if s["positions"] or s.get("ai", {}).get("state") == "waiting" else "free")
+    except (ValueError, KeyError):        # caught while the EA was writing it
+        print("busy")
+EOF
+}
+
+# MT5 keeps the old EA on the chart after a compile, until MT5 starts again. Do that once no trade is open.
+reload_ea() {
+    local flag="$BASE/ea-reload" pid
+    [ -f "$flag" ] || return
+    pid=$(pgrep -of terminal64.exe)
+    if [ -z "$pid" ] || [ $(($(date +%s) - $(ps -o etimes= -p "$pid"))) -gt "$(stat -c %Y "$flag")" ]; then
+        rm -f "$flag"; return                         # MT5 is closed, or has started since (a backtest does that)
+    fi
+    case $(ea_now) in
+        none) rm -f "$flag"; return ;;                # not on a chart
+        free) ;;
+        *) return ;;                                  # look again in a minute
+    esac
+    curl -fs -m 5 http://127.0.0.1:8050/healthz | grep -q '"busy":false' || return
+    wine taskkill /IM terminal64.exe >/dev/null 2>&1  # the clean way first, so MT5 saves its charts
+    for _ in $(seq 30); do pgrep -f terminal64.exe >/dev/null || break; sleep 2; done
+    pgrep -f terminal64.exe >/dev/null && { echo "MT5 did not close: new EA not loaded yet"; return; }
+    rm -f "$flag"
+    curl -fs -m 5 http://127.0.0.1:8050/healthz | grep -q '"busy":true' && return   # a backtest came in: it opens MT5 again
+    sudo systemctl restart batman-mt5
+    echo "MT5 started again to load the new BatmanGold EA"
+}
+
 update_code
 update_ea
+reload_ea
 exit 0
