@@ -118,6 +118,59 @@ class Desk(unittest.TestCase):
         with self.assertRaises(ai.AiError):
             self.desk.set_job("research", dict(provider="openai", key="sk-aaaaaaaaaaaaaaaa\r\nHost: evil"))
 
+    # ---- how much of a key is used
+
+    def usage(self, job="research"):
+        return self.desk.state()["jobs"][job].get("usage")
+
+    def test_gemini_requests_are_counted_per_day(self):
+        self.http(answer())
+        self.assertIsNone(self.usage())
+        self.key(provider="gemini")
+        self.assertEqual((self.usage()["used"], self.usage()["limit"], self.usage()["estimate"]), (0, 20, True))
+        self.run_once()
+        self.run_once()
+        self.assertEqual(self.usage()["used"], 2)
+        self.key("news", "gemini")                                                         # the same key and model
+        self.assertEqual((self.usage("news")["used"], self.desk.state()["jobs"]["research"]["shares"]), (2, "news"))
+        with mock.patch.object(ai, "google_day", lambda now: ("2099-01-01", 0)):
+            self.assertEqual(self.usage()["used"], 0)
+
+    def test_the_limit_google_names_replaces_the_estimate(self):
+        self.http(answer())
+        self.key(provider="gemini")
+        for quota, value, want in (("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", "5", (1, 20, True)),
+                                   ("GenerateRequestsPerDayPerProjectPerModel-FreeTier", "50", (50, 50, False))):
+            error = {"error": {"code": 429, "details": [{"violations": [{"quotaId": quota, "quotaValue": value}]}]}}
+            with mock.patch.object(ai, "_http", lambda *a: (429, error)):
+                self.assertTrue(self.run_once()["error"])
+            u = self.usage()
+            self.assertEqual((u["used"], u["limit"], u["estimate"]), want)
+
+    def test_openai_credit(self):
+        http = self.http(answer())
+        self.key()
+        def billed(*a):
+            status, data = http(*a)
+            return status, dict(data, usage=dict(input_tokens=1_000_000, output_tokens=200_000))
+        with mock.patch.object(ai, "_http", billed):
+            self.run_once()
+        self.assertEqual((self.usage()["used"], self.usage()["limit"]), (0.2, 5.0))
+        self.desk.set_job("research", dict(provider="openai", credit=12))
+        self.assertEqual((self.usage()["used"], self.usage()["limit"]), (0.2, 12.0))
+        with mock.patch.object(ai, "_http", service(status=429)):
+            self.run_once()
+        self.assertEqual((self.usage()["used"], self.usage()["empty"]), (12.0, True))
+        self.desk.set_job("research", dict(provider="openai", credit=20))                  # topped up
+        self.assertEqual((self.usage()["used"], self.usage()["empty"]), (0.2, False))
+        for bad in (0, -1, True, "5", float("nan")):
+            with self.subTest(bad), self.assertRaises(ai.AiError):
+                self.desk.set_job("research", dict(provider="openai", credit=bad))
+
+    def test_google_day_starts_at_midnight_in_california(self):
+        self.assertEqual(ai.google_day(1798444800 - 1), ("2026-12-27", 1798444800))         # 28 December 08:00 UTC
+        self.assertEqual(ai.google_day(1798444800)[0], "2026-12-28")
+
     # ---- research
 
     def test_both_services_give_an_idea(self):
