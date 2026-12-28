@@ -7,7 +7,7 @@ When a source does not answer, the last good news stays and the page is told how
 
 Sources, all free and without an account or key:
     Forex Factory   weekly calendar export (updated once an hour, at most 2 downloads in 5 minutes)
-    FXStreet        RSS headlines (content for personal and private use)
+    investingLive   RSS headlines (its terms allow personal use only)
     Federal Reserve RSS of monetary policy press releases
 The news is for the person who runs this portal: keep it behind the passcode, do not publish it.
 
@@ -33,8 +33,8 @@ RETRY_SEC = 600                       # after a failed read
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; rss-reader)", "Accept": "application/json, application/xml, text/xml, */*"}
 
 GOLD = re.compile(r"\b(gold|xau(/?usd)?|bullion|precious metals?)\b", re.I)
-DOLLAR = re.compile(r"\b(fed|fomc|federal reserve|us dollar|dollar index|dxy|greenback|treasury|treasuries|us yields?|"
-                    r"nonfarm|payrolls?|nfp|jobless claims|us (cpi|ppi|pce|gdp|inflation|jobs|economy|tariffs?)|core pce|ism)\b", re.I)
+DOLLAR = re.compile(r"\b(fed|fomc|federal reserve|us dollar|usd|dollar index|dxy|greenback|treasury|treasuries|us yields?|"
+                    r"nonfarm|payrolls?|nfp|jobless claims|us (cpi|ppi|pce|gdp|inflation|jobs|economy|tariffs?)|pce|consumer sentiment|durable goods|ism)\b", re.I)
 
 
 def topic(title):
@@ -68,7 +68,7 @@ def parse_rss(raw, source, fixed_topic=None):
     out = []
     for item in root.iter("item"):
         title, url = (" ".join((item.findtext(k) or "").split()) for k in ("title", "link"))
-        about = fixed_topic or (None if "/cryptocurrencies/" in url else topic(title))
+        about = fixed_topic or (None if re.search("/crypto(currency|currencies)/", url, re.I) else topic(title))
         try:
             at = int(parsedate_to_datetime(item.findtext("pubDate") or "").timestamp())
         except (TypeError, ValueError):
@@ -81,7 +81,7 @@ def parse_rss(raw, source, fixed_topic=None):
 # key -> name on the page, address, seconds between reads, parser
 SOURCES = {
     "calendar": ("Forex Factory", "https://nfs.faireconomy.media/ff_calendar_thisweek.json", 3600, parse_calendar),
-    "fxstreet": ("FXStreet", "https://www.fxstreet.com/rss", 300, lambda raw: parse_rss(raw, "FXStreet")),
+    "investinglive": ("investingLive", "https://investinglive.com/feed", 300, lambda raw: parse_rss(raw, "investingLive")),
     "fed": ("Federal Reserve", "https://www.federalreserve.gov/feeds/press_monetary.xml", 900,
             lambda raw: parse_rss(raw, "Federal Reserve", "usd")),
 }

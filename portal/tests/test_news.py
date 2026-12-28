@@ -50,7 +50,7 @@ class Parsing(unittest.TestCase):
 
     def test_rss_skips_what_is_unsafe_or_unrelated(self):
         got = news.parse_rss(rss(item("Gold rises &amp; holds"), item("Gold x", "javascript:alert(1)"), item("Gold y", date="soon"),
-                                 item("Fed and Bitcoin", "https://example.com/cryptocurrencies/news/b"), item("Yen")), "S")
+                                 item("Fed and Bitcoin", "https://example.com/Cryptocurrency/b"), item("Yen")), "S")
         self.assertEqual([(h["title"], h["topic"], h["at"]) for h in got], [("Gold rises & holds", "gold", NOW)])
         with self.assertRaises(ValueError):
             news.parse_rss(b'<!DOCTYPE rss [<!ENTITY a "b">]><rss/>', "S")
@@ -62,7 +62,7 @@ class Updating(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = tmp.name
         self.asked = []
-        self.answers = {"calendar": CALENDAR, "fxstreet": rss(item("Gold rises")), "fed": rss(item("FOMC statement", "https://example.com/f"))}
+        self.answers = {"calendar": CALENDAR, "investinglive": rss(item("Gold rises")), "fed": rss(item("FOMC statement", "https://example.com/f"))}
         p = mock.patch.object(news, "download", self.download)
         p.start()
         self.addCleanup(p.stop)
@@ -76,13 +76,13 @@ class Updating(unittest.TestCase):
 
     def test_each_source_at_its_own_pace_also_after_a_restart(self):
         news.News(self.dir).update(NOW)
-        self.assertEqual(self.asked, ["calendar", "fxstreet", "fed"])
+        self.assertEqual(self.asked, ["calendar", "investinglive", "fed"])
         n = news.News(self.dir)
         self.assertEqual((len(n.data["events"]), len(n.data["headlines"])), (2, 2))
         n.update(NOW + 60)
         self.assertEqual(len(self.asked), 3)
         n.update(NOW + 301)
-        self.assertEqual(self.asked[3:], ["fxstreet"])
+        self.assertEqual(self.asked[3:], ["investinglive"])
 
     def test_a_dead_source_keeps_the_old_news_and_waits(self):
         n = news.News(self.dir)
@@ -100,7 +100,7 @@ class Updating(unittest.TestCase):
         n.update(NOW)
         n.update(NOW + 1000)
         self.assertEqual(len(n.data["headlines"]), 2)
-        self.answers.update(fxstreet=rss(), fed=rss())
+        self.answers.update(investinglive=rss(), fed=rss())
         n.update(NOW + news.KEEP_HEADLINES_SEC + 1)
         self.assertEqual(n.data["headlines"], [])
 
