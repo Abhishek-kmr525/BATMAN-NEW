@@ -267,7 +267,9 @@ let selectedRun = null, runsCache = [], knownRuns = null;
 // a run started from a saved strategy carries its name and version; others only the EA's own name
 const stratName = (x) => x.saved_strategy ? `${x.saved_strategy.name} v${x.saved_strategy.version}` : x.strategy?.name;
 // entry and exit rules in a few words, from a saved strategy's or a run's settings
-const rulesText = (p) => p.entry === 1
+const rulesText = (p) => p.entry === 2
+  ? `EMA ${p.fast_ema}/${p.slow_ema} trend · up to ${p.max_entries} small entries · basket stop ${p.basket_stop_pct}%, target ${p.basket_target_pct}% of the active ${p.active_pct}%`
+  : p.entry === 1
   ? `Bollinger middle ${p.bb_period} · swing ${p.pivot_bars} bars · target ${p.custom_rr ? `${p.rizzy_rr}R` : 'swing size'}${p.early_exit ? `, exit at ${p.early_exit_pct}% of it` : ''}`
   : `EMA ${p.fast_ema}/${p.slow_ema} · SL ${p.sl_atr_mult}×ATR · RR ${p.rr}`;
 const runTf = (x) => x.timeframe || String(x.strategy?.params?.timeframe || '').replace('PERIOD_', '');
@@ -437,13 +439,13 @@ async function renderStrategies() {
   if (!await loadStrategies()) { $('#stList').innerHTML = '<div class="panel neg">Could not read the saved strategies. Check portal/store/strategies.json.</div>'; strat.html = ''; return; }
   const html = strat.list.map((s) => {
     const p = s.params, r = s.last_run, m = r?.metrics || {};
-    const lot = p.use_fixed_lot ? `${p.fixed_lot} lot` : `${p.risk_pct}% risk`;
+    const lot = p.entry === 2 ? `max ${p.max_lot} lot in total` : p.use_fixed_lot ? `${p.fixed_lot} lot` : `${p.risk_pct}% risk`;
     return `<div class="panel st-card">
       <div class="panel-h"><h2>${esc(s.name)}</h2><span class="tag">v${s.version}</span></div>
       ${s.description ? `<p class="st-desc">${esc(s.description)}</p>` : ''}
       <div class="rules"><span class="tag">${esc(s.symbol)}</span>${s.timeframes.map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</div>
       <div class="bt-meta"><b>${esc(rulesText(p))}</b> · <b>${lot}</b><br>
-        max <b>${p.max_trades_day}</b> trades a day · <b>${p.start_hour}:00–${p.end_hour}:00</b> · daily stop <b>${p.daily_stop_pct}%</b></div>
+        max <b>${p.max_trades_day}</b> ${p.entry === 2 ? 'baskets' : 'trades'} a day · <b>${p.start_hour}:00–${p.end_hour}:00</b> · daily stop <b>${p.daily_stop_pct}%</b></div>
       <div class="st-result">${r ? `Last backtest (${esc(runTf(r))}, v${r.saved_strategy.version}): <b class="${cls(m.net_profit)}">${signed(m.net_profit_pct, '%')}</b> · ${m.trades ?? 0} trades · ${r.prop_check?.passed ? '✓ limits kept' : '✕ limits broken'}
         · <a data-act="result" data-run="${esc(r._id)}" href="#backtest">view →</a> <span class="sub">${s.run_count} in total</span>` : '<span class="sub">No backtest started from this card yet</span>'}</div>
       <div class="st-actions" data-id="${esc(s.id)}">
@@ -484,7 +486,7 @@ function fieldValue(f) {
 function syncStrategyFields() {
   const now = Object.fromEntries(strat.fields.map((f) => [f.key, fieldValue(f)]));
   strat.fields.filter((f) => f.show_if).forEach((f) => {
-    const on = Object.entries(f.show_if).every(([k, v]) => now[k] === v);
+    const on = Object.entries(f.show_if).every(([k, v]) => [].concat(v).includes(now[k]));
     document.querySelector(`[data-field="${f.key}"]`).classList.toggle('hidden', !on);
     $('#p_' + f.key).disabled = !on;
   });

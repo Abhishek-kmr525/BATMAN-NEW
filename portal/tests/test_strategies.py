@@ -23,7 +23,7 @@ sys.path.insert(0, str(PORTAL))
 
 with mock.patch("threading.Thread.start"):          # no tester worker during tests
     import server
-from strategies import DEFAULT_PARAMS, FIELDS, RIZZY, StrategyError, clean_params, tester_inputs
+from strategies import DEFAULT_PARAMS, FIELDS, MT5_TF, PRESETS, RIZZY, SCALP, StrategyError, clean_params, tester_inputs
 
 
 def strategy(**kw):
@@ -39,15 +39,17 @@ class Params(unittest.TestCase):
         for f in FIELDS:
             m = re.search(rf"^input\s+(\w+)\s+{f['input']}\s*=\s*([^;]+);", ea, re.M)
             self.assertIsNotNone(m, f["input"])
-            self.assertEqual({"double": "float", "ENUM_STRATEGY": "choice"}.get(m[1], m[1]), f["type"])
+            self.assertEqual({"double": "float", "ENUM_STRATEGY": "choice", "ENUM_TIMEFRAMES": "choice"}.get(m[1], m[1]), f["type"])
             default = m[2].strip()
+            if default.startswith("PERIOD_"):
+                default = str(MT5_TF[default[7:]])
             self.assertEqual(enum[default] if default in enum else json.loads(default), f["default"])
 
     def test_defaults_are_valid(self):
         self.assertEqual(clean_params({}), DEFAULT_PARAMS)
 
     def test_bad_values_are_rejected(self):
-        for bad in (dict(fast_ema=50), dict(entry=2), dict(entry=True), dict(entry=RIZZY, early_exit_pct=0), dict(fast_ema=1), dict(fast_ema=10.5), dict(fast_ema="10"), dict(fast_ema=True),
+        for bad in (dict(fast_ema=50), dict(entry=3), dict(entry=True), dict(bias_tf=7), dict(entry=SCALP, basket_stop_pct=3), dict(entry=SCALP, entry_pct=9), dict(entry=RIZZY, early_exit_pct=0), dict(fast_ema=1), dict(fast_ema=10.5), dict(fast_ema="10"), dict(fast_ema=True),
                     dict(rr=float("nan")), dict(rr=float("inf")), dict(use_fixed_lot=1), dict(start_hour=20),
                     dict(daily_stop_pct=5, max_stop_pct=4), dict(fixed_lot=2),
                     dict(use_fixed_lot=False, risk_pct=2), dict(daily_stop_pct=5.5)):
@@ -60,6 +62,10 @@ class Params(unittest.TestCase):
         for want in ("InpUseFixedLot=false", "InpSLATRMult=1.25", "InpFixedLot=0.1", "InpSlowEMA=50", "InpStrategy=0"):
             self.assertIn(want, lines)
         self.assertIn("InpStrategy=1", tester_inputs(dict(DEFAULT_PARAMS, entry=RIZZY)))
+        scalper = tester_inputs(PRESETS["gold-scalper"]["params"])
+        for want in ("InpStrategy=2", "InpScBiasTF=5", "InpSLATRMult=5", "InpScTrendExit=true"):
+            self.assertIn(want, scalper)
+        self.assertIn("InpScBiasTF=16385", tester_inputs(dict(DEFAULT_PARAMS, bias_tf=MT5_TF["H1"])))
 
 
 class Api(unittest.TestCase):
@@ -97,7 +103,10 @@ class Api(unittest.TestCase):
     def test_starts_with_the_built_in_strategies(self):
         items = self.c.get("/api/strategies").json["strategies"]
         self.assertEqual([(s["name"], s["params"]) for s in items], [
-            ("EMA crossover", DEFAULT_PARAMS), ("Little Rizzy", dict(DEFAULT_PARAMS, entry=RIZZY, use_fixed_lot=False))])
+            ("EMA crossover", DEFAULT_PARAMS), ("Little Rizzy", dict(DEFAULT_PARAMS, entry=RIZZY, use_fixed_lot=False)),
+            ("Gold Scalper", PRESETS["gold-scalper"]["params"])])
+        for p in PRESETS.values():
+            self.assertEqual(clean_params(p["params"]), p["params"])
 
     def test_a_list_from_before_little_rizzy_gets_it_once(self):
         old = self.create().json["strategy"]
@@ -105,13 +114,20 @@ class Api(unittest.TestCase):
         server.STORE.file.write_text(json.dumps([old]))
         server.STORE.presets_file.unlink()
         items = self.c.get("/api/strategies").json["strategies"]
-        self.assertEqual([s["name"] for s in items], ["Fast gold", "Little Rizzy"])
+        self.assertEqual([s["name"] for s in items], ["Fast gold", "Little Rizzy", "Gold Scalper"])
         self.assertEqual(self.run_backtest(old["id"]).status_code, 200)
         self.assertIn("InpStrategy=0\r\n", server._ini_text(server.JOBS[0]))
         renamed = self.c.put("/api/strategies/" + old["id"], json=strategy(name="Renamed")).json["strategy"]
         self.assertEqual(renamed["version"], 1)                         # new defaults are not a change of settings
         self.c.delete("/api/strategies/" + items[1]["id"])
-        self.assertEqual([s["name"] for s in self.c.get("/api/strategies").json["strategies"]], ["Renamed"])
+        self.assertEqual([s["name"] for s in self.c.get("/api/strategies").json["strategies"]], ["Renamed", "Gold Scalper"])
+
+    def test_scalper_never_runs_above_its_trend_timeframe(self):
+        params = PRESETS["gold-scalper"]["params"]
+        self.assertEqual(self.create(params=params).status_code, 400)                   # H1 and M5, trend from M5
+        s = self.create(params=params, timeframes=["M1", "M5"]).json["strategy"]
+        r = self.run_backtest(s["id"])                                                  # asks for M5 and H1
+        self.assertEqual((r.status_code, server.JOBS), (400, []))
 
     def test_create_edit_delete(self):
         s = self.create().json["strategy"]

@@ -45,7 +45,7 @@ BATMAN_DATA_DIR="/path/to/MetaQuotes/Terminal/Common/Files/batman" ./.venv/bin/p
 
 ## Strategies
 
-A strategy is a named set of BatmanGold inputs (entry rule, stop and target, position size, guards, session) with the symbol and timeframes it is meant for. The EA has two entry rules: **EMA crossover** and **Little Rizzy** ([rules](../strategies/little-rizzy/SPEC.md)). A different entry idea needs new EA code.
+A strategy is a named set of BatmanGold inputs (entry rule, stop and target, position size, guards, session) with the symbol and timeframes it is meant for. The EA has three entry rules: **EMA crossover**, **Little Rizzy** ([rules](../strategies/little-rizzy/SPEC.md)) and **Gold Scalper** ([rules](../strategies/gold-scalper/SPEC.md)). A different entry idea needs new EA code.
 
 - **Start backtest** opens the Backtest page with the strategy, symbol and timeframes filled in. Check the dates and press **Run backtest**.
 - Changing the symbol, timeframes or a setting raises the version (v1, v2, …). Each result keeps the name, version and settings it was run with, also after the strategy is edited or deleted.
