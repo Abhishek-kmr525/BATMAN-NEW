@@ -391,7 +391,10 @@ def mt5_running():
 def mt5_quit(timeout=90):
     if USES_WINE:
         env = dict(os.environ, WINEPREFIX=str(WINEPREFIX), WINEDEBUG="-all")
-        subprocess.run([str(WINE), "taskkill", "/IM", "terminal64.exe"], capture_output=True, env=env, timeout=60)
+        try:
+            subprocess.run([str(WINE), "taskkill", "/IM", "terminal64.exe"], capture_output=True, env=env, timeout=60)
+        except subprocess.TimeoutExpired:
+            return False
     else:
         subprocess.run(["taskkill", "/IM", "terminal64.exe"], capture_output=True)
     end = time.time() + timeout
@@ -407,7 +410,12 @@ def mt5_force_quit():
     for name in ("terminal64.exe", "metatester64.exe"):
         cmd = ["taskkill", "/F", "/IM", name]
         env = dict(os.environ, WINEPREFIX=str(WINEPREFIX), WINEDEBUG="-all") if USES_WINE else None
-        subprocess.run(([str(WINE)] if USES_WINE else []) + cmd, capture_output=True, env=env, timeout=60)
+        try:
+            subprocess.run(([str(WINE)] if USES_WINE else []) + cmd, capture_output=True, env=env, timeout=20)
+        except subprocess.TimeoutExpired:
+            pass
+        if USES_WINE:             # taskkill needs a wineserver that answers; the system's own kill does not
+            subprocess.run(["pkill", "-9", "-f", name], capture_output=True)
 
 
 def mt5_open():
