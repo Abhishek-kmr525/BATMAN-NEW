@@ -17,7 +17,7 @@ Environment variables (all optional):
     BATMAN_WINE       wine binary used to start MT5 on macOS and Linux
     BATMAN_WINEPREFIX wine prefix of the MT5 install on macOS and Linux
     BATMAN_MT5_SERVICE  Linux: systemd service that opens MT5, default batman-mt5
-    BATMAN_STORE_DIR  folder for saved strategies, default portal/store
+    BATMAN_STORE_DIR  folder for saved strategies and news, default portal/store
 """
 
 import csv
@@ -38,6 +38,7 @@ from pathlib import Path
 
 from flask import Flask, abort, jsonify, request, send_from_directory, session
 
+from news import News
 from strategies import DEFAULT_PARAMS, FIELDS, StrategyError, StrategyStore, tester_inputs
 
 ROOT = Path(__file__).resolve().parent
@@ -355,6 +356,7 @@ SLOW_LOAD_SEC = 120           # no progress from the EA after this long: say wha
 STEPS = {"sent": "Request received", "close": "Close MT5", "load": "Open MT5, load prices", "test": "Test the strategy", "save": "Save the result"}
 
 STORE = StrategyStore(os.environ.get("BATMAN_STORE_DIR", ROOT / "store"), TIMEFRAMES, SYMBOL_RE)
+NEWS = News(STORE.file.parent)
 
 JOBS = []
 JOBS_LOCK = threading.Lock()
@@ -842,6 +844,13 @@ def api_overview():
                    backtest_count=len(runs))
 
 
+# ---------------------------------------------------------------- news
+
+@app.get("/api/news")
+def api_news():
+    return jsonify(NEWS.public())
+
+
 # ---------------------------------------------------------------- static
 
 @app.get("/")
@@ -859,4 +868,5 @@ if __name__ == "__main__":
     port = int(os.environ.get("BATMAN_PORT", "8050"))
     print(f"BATMAN portal: http://{host}:{port}")
     print(f"MT5 data folder: {data_dir() or 'not found yet (set BATMAN_DATA_DIR)'}")
+    NEWS.start()                # not at import: the update script imports this file to check it
     app.run(host=host, port=port, debug=False)
