@@ -50,6 +50,9 @@ function renderNews() {
   $('#newsNext').innerHTML = `<b>${next.title}</b><span>${next.text}</span>`;
   $('#newsSources').innerHTML = D.sources.map((s) => `<span class="tag ${s.late ? 'red' : 'green'}">${esc(s.name)}: ${s.ok_at ? ago(s.ok_at) : 'no answer yet'}</span>`).join('');
 
+  const last = Math.max(...D.sources.map((s) => s.ok_at || 0));
+  $('#newsLast').innerHTML = `${last ? `Last refreshed ${clockTime(last)} (${ago(last)})` : 'Not loaded yet'}<br>By itself: headlines every 5 min, events every hour`;
+
   let day = '';
   $('#newsEvents').innerHTML = D.events.map((e) => {
     const d = eventDay(e), head = d === day ? '' : `<li class="ev-day">${d}</li>`; day = d;
@@ -63,6 +66,21 @@ function renderNews() {
   $('#newsHeadlines').innerHTML = headlineList(items) || '<li class="none">No headlines right now</li>';
 }
 document.getElementById('newsTopic').addEventListener('change', renderNews);
+
+document.getElementById('newsRefresh').addEventListener('click', async (e) => {
+  const b = e.currentTarget;
+  b.disabled = true; b.textContent = '↻ Refreshing…';
+  try {
+    const r = await api('/api/news/refresh', { method: 'POST', body: '{}' });
+    if (!r.ok) return toast('Could not refresh. Try again in a minute.');
+    news.data = r.body.news; news.readAt = Date.now();
+    renderNews(); renderNewsBadge();
+    const res = r.body.result, failed = news.data.sources.filter((s) => res[s.key] === 'failed').map((s) => s.name);
+    toast(failed.length ? `No answer from ${failed.join(' and ')}. The older news stays.`
+      : Object.values(res).includes('ok') ? 'News refreshed' : 'The news is already fresh');
+  } catch (err) { if (err.message !== 'auth') toast('Could not refresh. Is the portal reachable?'); }
+  finally { b.disabled = false; b.textContent = '↻ Refresh now'; }
+});
 
 function renderHomeNews() {
   if (!news.data) return;

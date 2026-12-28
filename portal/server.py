@@ -905,6 +905,13 @@ def api_news():
     return jsonify(NEWS.public())
 
 
+@app.post("/api/news/refresh")
+def api_news_refresh():
+    """The "Refresh now" button. `result` says per source: ok, failed, or fresh (read a moment ago)."""
+    result = NEWS.update(force=True)
+    return jsonify(result=result, news=NEWS.public())
+
+
 # ---------------------------------------------------------------- static
 
 @app.get("/")

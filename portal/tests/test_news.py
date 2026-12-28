@@ -95,6 +95,17 @@ class Updating(unittest.TestCase):
         n.update(NOW + 3700)
         self.assertNotIn("calendar", self.asked)
 
+    def test_refresh_now_reads_early_but_not_too_often(self):
+        n = news.News(self.dir)
+        n.update(NOW)
+        self.assertEqual(set(n.update(NOW + 10, force=True).values()), {"fresh"})
+        self.assertEqual(n.update(NOW + 60, force=True), {"calendar": "fresh", "investinglive": "ok", "fed": "ok"})
+        self.answers["calendar"] = OSError("down")
+        self.assertEqual(n.update(NOW + 301, force=True)["calendar"], "failed")
+        self.asked.clear()
+        self.assertEqual(n.update(NOW + 400, force=True)["calendar"], "failed")
+        self.assertNotIn("calendar", self.asked)
+
     def test_old_headlines_go_and_doubles_merge(self):
         n = news.News(self.dir)
         n.update(NOW)

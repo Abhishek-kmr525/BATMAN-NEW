@@ -296,6 +296,8 @@ tr:hover td{background:rgba(255,255,255,.02)}
 .nav-badge:empty{display:none}
 
 /* ---- news (news.js) ---- */
+.news-fresh{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:none;text-align:right} .news-fresh .btn:disabled{opacity:.5}
+@media (max-width:600px){#view-news .vh{flex-direction:column;gap:12px} .news-fresh{width:100%;align-items:stretch;text-align:left}}
 .more-link{color:var(--gold);font-size:14px;font-weight:500;text-decoration:none} .more-link:hover{text-decoration:underline}
 #newsTopic{background:var(--panel2);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:7px 10px;font:500 13px var(--font);color-scheme:dark}
 .events{list-style:none;margin:0;padding:0}

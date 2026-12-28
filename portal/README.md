@@ -64,6 +64,7 @@ Tests: `cd portal && ./.venv/bin/python -m unittest discover tests`
 | investingLive RSS | headlines, kept only when they are about gold or the US dollar | 5 min |
 | Federal Reserve RSS | monetary policy press releases | 15 min |
 
+- The News page shows when the news was last read. **Refresh now** reads all sources at once, but a source only 30 seconds after the last try, and Forex Factory only after 5 minutes because it limits downloads.
 - The export has no result ("actual") of an event, and holds the current week only.
 - When a source does not answer, the last good news stays, and the News page marks that source red.
 - The content belongs to its owners and is for personal use: keep the portal behind its passcode and do not republish it.
