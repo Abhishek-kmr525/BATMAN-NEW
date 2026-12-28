@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import ai
 
 KEY = "sk-test-" + "x" * 40
+KEYS = {"openai": KEY, "gemini": "AIza" + "x" * 35}
 OFFSET = 7200
 NOW = time.time()
 
@@ -82,7 +83,7 @@ class Desk(unittest.TestCase):
         return s
 
     def key(self, job="research", provider="openai"):
-        self.desk.set_job(job, dict(provider=provider, key=KEY))
+        self.desk.set_job(job, dict(provider=provider, key=KEYS[provider]))
 
     def run_once(self):
         self.desk.ask_research()
@@ -117,6 +118,28 @@ class Desk(unittest.TestCase):
     def test_a_key_with_a_line_break_is_refused(self):
         with self.assertRaises(ai.AiError):
             self.desk.set_job("research", dict(provider="openai", key="sk-aaaaaaaaaaaaaaaa\r\nHost: evil"))
+
+    def test_the_key_picks_the_service(self):
+        self.http()
+        for key, want in ((KEYS["gemini"], "gemini"), ("AQ." + "x" * 40, "gemini"), (KEY, "openai")):
+            self.desk.set_job("research", dict(provider="openai" if want == "gemini" else "gemini", key=key))
+            self.assertEqual(self.desk.state()["jobs"]["research"]["provider"], want)
+
+    def test_a_key_for_news_only_also_serves_the_research(self):
+        self.http(answer())
+        self.key("news", "gemini")
+        s = self.desk._settings()
+        self.assertEqual(s["jobs"]["research"]["key"], KEYS["gemini"])
+        self.desk.ask_research()
+        del s["jobs"]["research"], s["uses"]                                              # as the first version saved it
+        self.desk._save(s)
+        with mock.patch("threading.Thread.start"):
+            self.desk.start()
+        self.assertTrue(self.desk.state()["jobs"]["research"]["has_key"])
+        self.desk.delete_job("research")                                                  # removed on purpose: stays away
+        with mock.patch("threading.Thread.start"):
+            self.desk.start()
+        self.assertFalse(self.desk.state()["jobs"]["research"]["has_key"])
 
     # ---- how much of a key is used
 
@@ -183,7 +206,7 @@ class Desk(unittest.TestCase):
             self.assertEqual((i["decision"], i["entry"], i["sl"], i["tp"], i["rr"], i["problem"], i["result"], i["ea"]),
                              ("buy", 2598, 2590, 2614, 2.0, None, "waiting", None))
             self.assertIn("Gold up", json.dumps(calls[-1][2]))
-            self.assertNotIn(KEY, calls[-1][0])
+            self.assertNotIn(KEYS[provider], calls[-1][0])
         self.assertFalse((self.dir / "ai_idea.txt").exists())                              # switched off by default
 
     def test_a_failing_news_reader_does_not_stop_the_research(self):

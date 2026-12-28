@@ -120,6 +120,12 @@ function initAi() {
     aiSend('settings', 'PUT', { auto: !aiState.auto });
   });
   $('#aiKeys').addEventListener('change', (e) => { if (e.target.name === 'provider') aiSyncForm(e.target.form); });
+  // a key says itself which service it is for
+  $('#aiKeys').addEventListener('input', (e) => {
+    if (e.target.name !== 'key') return;
+    const k = e.target.value.trim(), id = k.startsWith('sk-') ? 'openai' : /^(AIza|AQ\.)/.test(k) ? 'gemini' : null, f = e.target.form;
+    if (id && f.provider.value !== id) { f.provider.value = id; aiSyncForm(f); }
+  });
   $('#aiKeys').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target, b = f.querySelector('[type=submit]'), err = f.querySelector('[role=alert]');
@@ -128,7 +134,7 @@ function initAi() {
       credit: f.credit && !f.credit.disabled ? Number(f.credit.value) : undefined }) });
     b.disabled = false; b.textContent = 'Save';
     if (!r.ok) { err.textContent = r.body?.error || 'Could not save'; return; }
-    f.key.value = ''; document.activeElement?.blur(); aiKeysHtml = ''; toast('Saved, the key works'); renderAi();
+    f.key.value = ''; document.activeElement?.blur(); aiKeysHtml = ''; toast('Key works and is saved. Now press Research now.'); renderAi();
   });
   $('#aiKeys').addEventListener('click', async (e) => {
     if (!e.target.closest('[data-remove]') || !confirm('Remove this key from the server?')) return;

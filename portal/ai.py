@@ -58,6 +58,7 @@ PRICES = {"gpt-6.3-astra": (8, 40), "gpt-6.2-astra": (8, 40), "gpt-6-astra": (10
           "gpt-5.6-luna": (0.2, 1.2), "gpt-5.5": (5, 30), "gpt-5.4": (2.5, 15), "gpt-5.4-mini": (0.75, 4.5), "gpt-5.4-nano": (0.2, 1.25),
           "gpt-5.2": (1.75, 14), "gpt-5.1": (1.25, 10), "gpt-4.1": (2, 8), "gpt-4.1-mini": (0.4, 1.6), "gpt-4o": (2.5, 10), "gpt-4o-mini": (0.15, 0.6)}
 CREDIT = 5.0                      # dollars, until the user types what they really added
+KEY_STARTS = {"openai": ("sk-",), "gemini": ("AIza", "AQ.")}      # a key says itself which service it is for
 KEY_RE = re.compile(r"^[\x21-\x7e]{20,300}$")
 NOT_TEXT = re.compile(r"audio|realtime|image|transcribe|translate|tts|live|embedding|robotics|computer|search|codex|chat")
 NO_CREDIT = {"insufficient_quota", "credit_balance_exhausted", "organization_usage_limit_exceeded",
@@ -144,7 +145,7 @@ def _request(provider, key, path, body=None, timeout=30):
     err = err if isinstance(err, dict) else {}
     details = [d.get("reason") for d in err.get("details") or [] if isinstance(d, dict)]
     if status == 401 or "API_KEY_INVALID" in details:
-        raise AiError(f"{name} does not accept this key. Copy it again, or make a new one.")
+        raise AiError(f"{name} does not accept this key. Copy the whole key with the copy button there, or make a new one.")
     if status == 403:
         raise AiError(f"{name} does not allow this key to do that. Make a new key with all permissions.")
     if status == 429 and err.get("code") in NO_CREDIT:
@@ -178,6 +179,12 @@ def list_models(provider, key):
     found = _request(provider, key, "models?pageSize=1000").get("models", [])
     ids = [m.get("name", "").removeprefix("models/") for m in found if "generateContent" in m.get("supportedGenerationMethods", [])]
     return sorted((i for i in ids if i.startswith("gemini-") and not NOT_TEXT.search(i)), reverse=True)
+
+
+def default_model(job, provider, models):
+    """The first of our preferred models that the key may use. News reading takes the light one."""
+    p = PROVIDERS[provider]
+    return next((m for m in ([p["light"]] if job == "news" else []) + p["models"] if m in models), models[0])
 
 
 def ask(job, prompt, data, schema, tokens=None):
@@ -384,6 +391,7 @@ class AiDesk:
         provider, key, model = raw.get("provider"), str(raw.get("key") or "").strip(), raw.get("model")
         if name not in JOBS or provider not in PROVIDERS:
             raise AiError("Pick a service")
+        provider = next((p for p, starts in KEY_STARTS.items() if key.startswith(starts)), provider)
         old = self._settings()["jobs"].get(name)
         if not key:
             if not old or old["provider"] != provider:
@@ -398,16 +406,23 @@ class AiDesk:
         if not models:
             raise AiError("This key works, but it has no model that can do this")
         if model not in models:
-            wish = ([PROVIDERS[provider]["light"]] if name == "news" else []) + PROVIDERS[provider]["models"]
-            model = next((m for m in wish if m in models), models[0])
+            model = default_model(name, provider, models)
         with self.lock:
             s = self._settings()
             s["jobs"][name] = dict(provider=provider, key=key, model=model, models=models)
+            self._lend_key(s)
             if provider == "openai" and credit is not None:
                 use = s["uses"].setdefault(key_mark(key), {})
                 if credit != use.get("credit", CREDIT):
                     use.update(credit=round(float(credit), 2), empty=False)
             self._save(s)
+
+    @staticmethod
+    def _lend_key(s):
+        """Trade research cannot do without a key, so it starts with the one of News reading."""
+        news = s["jobs"].get("news")
+        if news and "research" not in s["jobs"]:
+            s["jobs"]["research"] = dict(news, model=default_model("research", news["provider"], news["models"]))
 
     def delete_job(self, name):
         with self.lock:
@@ -687,4 +702,12 @@ class AiDesk:
             self.wake.clear()
 
     def start(self):
+        try:
+            saved = self._read(self.file, {})
+            if saved and "uses" not in saved:                 # written by the first version, which left research without a key
+                s = self._settings()
+                self._lend_key(s)
+                self._save(s)
+        except (OSError, ValueError):
+            pass                                              # a damaged file: the page says that it cannot be read
         threading.Thread(target=self.run, daemon=True, name="ai-desk").start()
