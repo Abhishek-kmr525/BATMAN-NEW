@@ -230,6 +230,20 @@ class Api(unittest.TestCase):
         self.assertEqual(job["step"], "save")
         self.assertLess(now[0] - 1000, server.EXIT_GRACE_SEC + 5)
 
+    def test_a_hung_mt5_is_killed_when_wine_does_not_answer(self):
+        ran = []
+
+        def run(cmd, **kw):
+            ran.append(cmd)
+            if "taskkill" in cmd:
+                raise server.subprocess.TimeoutExpired(cmd, 1)
+
+        with mock.patch.object(server, "USES_WINE", True), mock.patch.object(server.subprocess, "run", run):
+            self.assertFalse(server.mt5_quit())
+            server.mt5_force_quit()
+        for name in ("terminal64.exe", "metatester64.exe"):
+            self.assertIn(["pkill", "-9", "-f", name], ran)
+
     def test_jobs_are_listed_in_the_order_they_run(self):
         self.run_backtest(""); self.run_backtest("")
         for j, status in zip(server.JOBS, ("done", "running", "queued", "queued")):
