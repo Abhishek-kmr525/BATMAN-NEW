@@ -29,12 +29,12 @@ jobs:
 
       - name: The public address asks for the password first
         run: |
-          export PUBLIC_IP=$(hostname -I | awk '{print $1}') PUBLIC_TLS=internal
+          export PUBLIC_IP=$(hostname -I | awk '{print $1}') PUBLIC_TLS=internal PUBLIC_PORT=8443   # some GitHub machines use 443 themselves
           public=~/batman/app/deploy/linux/public.sh
           ! bash $public                                       # refuses while anyone could still choose the passcode
           curl -fs -H 'Content-Type: application/json' -d '{"code":"1234"}' http://127.0.0.1:8050/api/auth/setup
           bash $public
-          code() { curl -sk -o /dev/null -w '%{http_code}' "$@" "https://$PUBLIC_IP/healthz"; }
+          code() { curl -sk -o /dev/null -w '%{http_code}' "$@" "https://$PUBLIC_IP:8443/healthz"; }
           for _ in $(seq 30); do [ "$(code)" = 401 ] && break; sleep 2; done     # Caddy first makes its own certificate
           pw=$(sed -n 's/^Password: //p' ~/batman/portal-login.txt); echo "::add-mask::$pw"
           [ "$(code)" = 401 ]; [ "$(code -u batman:wrong)" = 401 ]; [ "$(code -u "batman:$pw")" = 200 ]
