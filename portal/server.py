@@ -39,6 +39,7 @@ from pathlib import Path
 from flask import Flask, abort, jsonify, request, send_from_directory, session
 
 from ai import AiDesk, AiError
+from flow import Flow
 from news import News
 from strategies import DEFAULT_PARAMS, FIELDS, StrategyError, StrategyStore, check_timeframes, tester_inputs
 
@@ -358,6 +359,7 @@ STEPS = {"sent": "Request received", "close": "Close MT5", "load": "Open MT5, lo
 
 STORE = StrategyStore(os.environ.get("BATMAN_STORE_DIR", ROOT / "store"), TIMEFRAMES, SYMBOL_RE)
 NEWS = News(STORE.file.parent)
+FLOW = Flow()
 
 JOBS = []
 JOBS_LOCK = threading.Lock()
@@ -911,6 +913,14 @@ def api_news_refresh():
     """The "Refresh now" button. `result` says per source: ok, failed, or fresh (read a moment ago)."""
     result = NEWS.update(force=True)
     return jsonify(result=result, news=NEWS.public())
+
+
+# ---------------------------------------------------------------- order flow
+
+@app.get("/api/flow")
+def api_flow():
+    """Gold bought and sold per minute. Only for the page: nothing here trades."""
+    return jsonify(FLOW.public())
 
 
 # ---------------------------------------------------------------- static
