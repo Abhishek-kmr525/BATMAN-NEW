@@ -7,6 +7,7 @@ Local web portal for the BatmanGold EA. Runs on the same Mac/PC as MetaTrader 5.
 - **Live** – EA state, Algo Trading check, open positions, EA log, closed trades, and Pause / Resume / Close all buttons.
 - **Strategies** – save, edit, duplicate and delete strategies, and start a backtest from any of them.
 - **Backtest** – every MT5 Strategy Tester run of the EA, with metrics, prop-rule pass/fail, equity curve and trade list.
+- **Order flow** – how much gold was bought and sold in the last minutes and hours, with the price. For watching only.
 - **News** – this week's big US events with a countdown, and gold and US dollar headlines. The next big event also shows on the home page, and in the menu one hour before it.
 - **AI** – ChatGPT or Gemini looks at prices and news and gives a gold trade idea with entry, stop-loss and take-profit.
 
@@ -76,6 +77,22 @@ Other parts of the portal read it with `NEWS.public()` in `server.py`, pages wit
 {"events":    [{"at", "day", "title", "impact": "high|medium|holiday", "forecast", "previous"}],   oldest first
  "headlines": [{"at", "title", "url", "source", "topic": "gold|usd"}],                             newest first
  "sources":   [{"key": "calendar|investinglive|fed", "name", "ok_at", "late"}]}
+```
+
+## Order flow
+
+`flow.py` shows who was in a hurry: buyers who took the seller's price, or sellers who took the buyer's. MT5 has no such numbers for XAUUSD, so they come from Binance's gold futures (`XAUUSDT`), whose price moves closely with XAUUSD. They are not the broker's or COMEX's volume.
+
+- Free, no account or key: public 1-minute candles, which hold the total and the bought volume. The last 4 hours are there as soon as the page opens.
+- Read only while the page is open, at most every 5 seconds. After a failed read it waits 30 seconds, and 15 minutes when Binance refuses (some countries are not allowed, or too many requests).
+- It places no trades and does not change the EA. In a one-year study it did not predict where gold goes next.
+- For personal use: keep the portal behind its passcode and do not republish the numbers. Binance's terms for its data files allow trading with your own money only, so check them before any use on a funded account.
+
+The page reads `GET /api/flow` (login needed). Times are Unix seconds, volumes ounces:
+
+```
+{"minutes": [{"at", "price", "bought", "sold"}],   oldest first, the last one is still running
+ "ok_at", "late", "problem": null | "refused" | "no_answer"}
 ```
 
 ## AI research

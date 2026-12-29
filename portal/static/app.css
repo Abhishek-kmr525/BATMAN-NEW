@@ -295,11 +295,18 @@ tr:hover td{background:rgba(255,255,255,.02)}
 .nav-badge{margin-left:auto;padding:2px 8px;border-radius:99px;font:600 11px var(--mono);color:#0b0d12;background:var(--tone)}
 .nav-badge:empty{display:none}
 
+/* ---- order flow (flow.js) ---- */
+.kpis.flow-nums{grid-template-columns:repeat(4,minmax(0,1fr))}
+.flow-bar{height:6px;margin-top:10px;border-radius:99px;overflow:hidden;background:var(--red)} .flow-bar i{display:block;height:100%;background:var(--green);border-right:2px solid var(--panel2)}
+.flow-cap{margin:0 0 6px} .chart.flow-price{height:200px;margin-bottom:16px} .chart.flow-net{height:170px}
+.flow-note{margin:0;font-size:13px;line-height:1.6} .flow-note b{color:var(--txt)}
+@media (max-width:900px){.kpis.flow-nums{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
 /* ---- news (news.js) ---- */
 .news-fresh{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:none;text-align:right} .news-fresh .btn:disabled{opacity:.5}
 @media (max-width:600px){#view-news .vh{flex-direction:column;gap:12px} .news-fresh{width:100%;align-items:stretch;text-align:left}}
 .more-link{color:var(--gold);font-size:14px;font-weight:500;text-decoration:none} .more-link:hover{text-decoration:underline}
-#newsTopic{background:var(--panel2);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:7px 10px;font:500 13px var(--font);color-scheme:dark}
+#newsTopic,#flowSpan{background:var(--panel2);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:7px 10px;font:500 13px var(--font);color-scheme:dark}
 .events{list-style:none;margin:0;padding:0}
 .ev-day{margin-top:16px;padding-bottom:4px;color:var(--gold);font-size:13px;font-weight:600} .ev-day:first-child{margin-top:0}
 .ev{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid #1a1e2a}
@@ -350,6 +357,8 @@ tr:hover td{background:rgba(255,255,255,.02)}
   .toast{bottom:calc(84px + env(safe-area-inset-bottom));width:max-content;max-width:calc(100vw - 32px)}
   .meter .row{flex-wrap:wrap;gap:2px 12px}
 }
+/* seven menu entries on a phone: smaller words, each as wide as it needs */
+@media (max-width:480px){nav{grid-auto-columns:auto} nav a{font-size:10.5px}}
 @media (max-width:600px){
   .kpis,.kpis.wide{grid-template-columns:repeat(2,minmax(0,1fr))}
   .kpi .v{font-size:17px}
