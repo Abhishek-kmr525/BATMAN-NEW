@@ -35,6 +35,7 @@ The *Signal timeframe* input defaults to *Current*, so signals follow the chart 
 | EA daily stop | 3% of initial balance | closes everything, no trades until next server day |
 | EA max stop | 8% of initial balance | closes everything, EA stays stopped (reset from portal) |
 | Max risk per trade | 1% | trade skipped if its stop would lose more |
+| Real-money account | blocked | the EA opens no trades on it |
 | Session | 09–20 server time | no new entries outside |
 | Friday close | 21:00 server time | closes everything before the weekend |
 

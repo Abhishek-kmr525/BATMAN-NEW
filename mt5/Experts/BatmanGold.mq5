@@ -514,6 +514,7 @@ string EntryBlock(const bool add = false)
   {
    MqlDateTime t; TimeToStruct(TimeCurrent(), t);
    if(isBTC && !isTester && AccountInfoInteger(ACCOUNT_TRADE_MODE) != ACCOUNT_TRADE_MODE_DEMO) return "BTC trades on demo accounts only";
+   if(!isTester && AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_REAL) return "Real-money account: the EA does not trade";
    if(hardStop)   return "Max drawdown stop";
    if(paused)     return "Paused from portal";
    if(dayBlocked) return "Daily stop";

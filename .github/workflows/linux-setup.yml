@@ -52,6 +52,25 @@ jobs:
           sudo systemctl is-active media-storage
           bash $public --off; ! code
 
+      - name: An MT5 login that the broker refuses changes nothing and leaves no password behind
+        run: |
+          # No account here, so the sign-in must fail: a made-up login on MetaQuotes' own demo server
+          api() { curl -fsS -b /tmp/cookies -c /tmp/cookies -H 'Content-Type: application/json' "$@"; }
+          api -d '{"code":"1234"}' http://127.0.0.1:8050/api/auth/login
+          ini=$(ls ~/batman/mt5/drive_c/Program\ Files/MetaTrader\ 5/[Cc]onfig/common.ini); home=$(dirname "$(dirname "$ini")")
+          iconv -f utf-16 -t utf-8 "$ini" | grep -v '^Environment' | head -20
+          pw="Zq7-$(openssl rand -hex 8)"
+          api -d "{\"login\":\"1000000001\",\"password\":\"$pw\",\"server\":\"MetaQuotes-Demo\"}" http://127.0.0.1:8050/api/accounts/use
+          for _ in $(seq 60); do sleep 5; s=$(api http://127.0.0.1:8050/api/accounts); [ "$(jq -r .job.status <<<"$s")" = running ] || break; done
+          jq .job <<<"$s"
+          for f in "$home"/[Ll]ogs/*.log; do iconv -f utf-16le -t utf-8 "$f" | tail -25; done
+          [ "$(jq -r .job.status <<<"$s")" = failed ]; jq -r .job.error <<<"$s" | grep 'refused the login'
+          for _ in $(seq 20); do pgrep -f terminal64.exe >/dev/null && break; sleep 2; done; pgrep -f terminal64.exe
+          ! ls "$home"/batman_login_* 2>/dev/null
+          ! sudo grep -rlaF "$pw" ~/batman /var/log/journal /run/log/journal 2>/dev/null
+          ! grep -rlaP "$(sed 's/./&\\x00/g' <<<"$pw")" ~/batman 2>/dev/null
+          ! journalctl --no-pager | grep -v 'COMMAND=' | grep -F "$pw"
+
       - name: An update restarts the portal, a broken one is undone
         run: |
           app=~/batman/app

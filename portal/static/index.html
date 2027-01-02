@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- BATMAN portal: single-page app. Logic in app.js, plain-words status in now.js, news in news.js, order flow in flow.js, AI page in ai.js, styles in app.css. -->
+<!-- BATMAN portal: single-page app. Logic in app.js, plain-words status in now.js, news in news.js, order flow in flow.js, AI page in ai.js, MT5 accounts in accounts.js, styles in app.css. -->
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -47,6 +47,7 @@
     <nav>
       <a href="#dashboard" data-view="dashboard" class="active"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>Home</a>
       <a href="#live" data-view="live"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-8 5 16 3-8h5"/></svg>Live</a>
+      <a href="#accounts" data-view="accounts"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>Accounts</a>
       <a href="#strategies" data-view="strategies"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h10M18 18h2"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="18" r="2"/></svg>Strategies</a>
       <a href="#backtest" data-view="backtest"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3 2"/></svg>Backtest<b class="nav-badge" id="btBadge"></b></a>
       <a href="#flow" data-view="flow"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 20V5M3 9l4-4 4 4M17 4v15M13 15l4 4 4-4"/></svg>Flow</a>
@@ -130,6 +131,31 @@
         <div class="panel-h"><h3>Closed trades</h3><span class="sub" id="liveStatsLine"></span></div>
         <div class="table-wrap tall"><table id="liveTrades"></table></div>
       </div>
+    </div>
+
+    <!-- ---------------- MT5 ACCOUNTS ---------------- -->
+    <div class="view hidden" id="view-accounts">
+      <header class="vh"><div><h1>Accounts</h1><p>Choose the MT5 account that BATMAN trades on. MT5 uses one at a time.</p></div></header>
+
+      <div class="panel hidden" id="acJob" role="status"></div>
+      <div class="panel"><div class="panel-h"><h2>Your MT5 accounts</h2><span class="sub" id="acState"></span></div>
+        <div class="ac-note hidden" id="acBlocked"></div>
+        <div id="acList"></div></div>
+
+      <!-- method=post: if the script ever fails, the browser must not put the password into the address -->
+      <form class="panel" id="acForm" method="post" autocomplete="off">
+        <div class="panel-h"><h2>Add an account</h2><span class="tag">demo only</span></div>
+        <p class="sub ac-help">Your broker gives you these after you open an account. For FTMO, they are in the Client Area under Credentials.</p>
+        <div class="btform">
+          <label>Login number<input name="login" inputmode="numeric" maxlength="18" autocomplete="off" required></label>
+          <label>Password<input name="password" type="password" maxlength="64" autocomplete="new-password" spellcheck="false" required></label>
+          <label>Server<input name="server" maxlength="64" placeholder="FTMO-Demo" autocapitalize="off" autocorrect="off" spellcheck="false" required></label>
+          <label>Name (optional)<input name="name" maxlength="40" placeholder="FTMO trial"></label>
+        </div>
+        <p class="sub ac-help">Use the main password, not the read-only one. The portal passes it to MT5 and does not keep it.</p>
+        <div class="st-err neg" id="acErr" role="alert"></div>
+        <div class="st-actions"><button class="btn go" type="submit">Add and switch to it</button></div>
+      </form>
     </div>
 
     <!-- ---------------- STRATEGIES ---------------- -->
@@ -273,6 +299,7 @@
 <script src="/static/news.js"></script>
 <script src="/static/flow.js"></script>
 <script src="/static/ai.js"></script>
+<script src="/static/accounts.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
