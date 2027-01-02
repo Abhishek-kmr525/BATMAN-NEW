@@ -133,6 +133,10 @@ tr:hover td{background:rgba(255,255,255,.02)}
 .none{color:var(--dim);text-align:center;padding:24px;font-family:var(--font)}
 
 /* live */
+.market-tabs{display:flex;gap:8px}
+.market-tabs button{display:flex;align-items:center;gap:9px;min-height:44px;padding:0 22px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);color:var(--mut);font:600 15px var(--font);cursor:pointer}
+.market-tabs button[aria-pressed=true]{color:var(--gold);border-color:var(--goldd);background:rgba(245,197,24,.1)}
+.market-tabs i{width:8px;height:8px;border-radius:50%;background:var(--tone,var(--dim))}
 .live-hero{display:grid;grid-template-columns:auto 1fr auto;gap:28px;align-items:center}
 .state-orb{position:relative;width:130px;height:130px;display:grid;place-items:center}
 .orb-ring{position:absolute;inset:0;border-radius:50%;border:3px solid var(--dim);box-shadow:0 0 30px rgba(0,0,0,.4)}

@@ -11,7 +11,7 @@ Local web portal for the BatmanGold EA. Runs on the same Mac/PC as MetaTrader 5.
 - **News** – this week's big US events with a countdown, and gold and US dollar headlines. The next big event also shows on the home page, and in the menu one hour before it.
 - **AI** – ChatGPT or Gemini looks at prices and news and gives a gold trade idea with entry, stop-loss and take-profit.
 
-Live and backtest data are kept separate: the EA on a chart writes to `live/`, each tester run writes its own `results/<run_id>/` folder.
+Live and backtest data are kept separate: the EA on a gold chart writes to `live/` and on a BTC chart to `live-btc/` (the two tabs of the Live page), each tester run writes its own `results/<run_id>/` folder.
 
 ## How it works
 
