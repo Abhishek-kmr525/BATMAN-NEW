@@ -15,6 +15,10 @@
 3. Toolbar **Algo Trading** button must be green.
 4. Keep the computer awake and MT5 open.
 
+## Gold and BTC at the same time
+
+Open a second chart with the broker's BTC symbol (for example `BTCUSD`, M15) and put **BatmanGold** on it too. The name must contain `BTC` or `XBT`. Each chart has its own tab on the portal's Live page, its own pause and its own number of trades per day. The daily and total loss limits count the whole account, for both charts together. BTC opens trades only on a demo account. The weekend and session rules are the same as for gold. The entry rules were made for gold, so backtest BTC before you trust them.
+
 ## Run a backtest
 
 **View → Strategy Tester** → Expert `BatmanGold`, symbol XAUUSD, any timeframe, *Every tick based on real ticks*, deposit = account size → Start. The run appears on the portal's Backtest page by itself when it finishes. Live trading on the chart is not affected.

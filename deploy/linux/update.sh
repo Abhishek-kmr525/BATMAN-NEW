@@ -67,21 +67,24 @@ update_ea() {
     echo "$key" > "$BASE/ea-state"        # a failure is not retried until the EA or this script changes
 }
 
-# What the EA on the chart is doing, from the status file it writes: none, busy (a trade or AI idea is open) or free
+# What the EA on the chart is doing, from the status file it writes per chart: none, busy (a trade or AI idea is open) or free
 ea_now() {
     "$PY" - "$WINEPREFIX" <<'EOF'
 import json, sys, time
 from pathlib import Path
-files = Path(sys.argv[1]).glob("drive_c/users/*/AppData/Roaming/MetaQuotes/Terminal/Common/Files/batman/live/status.json")
-f = max(files, key=lambda p: p.stat().st_mtime, default=None)
-if f is None or time.time() - f.stat().st_mtime > 60:
-    print("none")
-else:
+# live/ is the gold chart, live-btc/ the BTC chart: one busy chart is enough to wait
+files = Path(sys.argv[1]).glob("drive_c/users/*/AppData/Roaming/MetaQuotes/Terminal/Common/Files/batman/live*/status.json")
+now = "none"
+for f in files:
+    if time.time() - f.stat().st_mtime > 60:
+        continue
     try:
         s = json.loads(f.read_text(encoding="utf-8", errors="replace"))
-        print("busy" if s["positions"] or s.get("ai", {}).get("state") == "waiting" else "free")
+        busy = s["positions"] or s.get("ai", {}).get("state") == "waiting"
     except (ValueError, KeyError):        # caught while the EA was writing it
-        print("busy")
+        busy = True
+    now = "busy" if busy or now == "busy" else "free"
+print(now)
 EOF
 }
 

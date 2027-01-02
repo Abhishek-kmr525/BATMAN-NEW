@@ -239,13 +239,24 @@ def downsample(rows, n=1500):
 
 # ---------------------------------------------------------------- live
 
-def live_dir():
+MARKETS = {"gold": "live", "btc": "live-btc"}     # the folder the EA on each chart writes to
+
+MARKET_NAMES = {"gold": "gold", "btc": "BTC"}
+
+
+def live_dir(market="gold"):
     d = data_dir()
-    return d / "live" if d else None
+    return d / MARKETS[market] if d else None
 
 
-def live_status():
-    d = live_dir()
+def asked_market():
+    """?market= of a live request; gold when it is left out."""
+    m = request.args.get("market", "gold")
+    return m if m in MARKETS else abort(400)
+
+
+def live_status(market="gold"):
+    d = live_dir(market)
     out = {"data_dir": str(data_dir()) if data_dir() else None, "found": False, "online": False}
     if not d:
         return out
@@ -260,19 +271,19 @@ def live_status():
 
 @app.get("/api/live")
 def api_live():
-    return jsonify(live_status())
+    return jsonify(live_status(asked_market()))
 
 
 @app.get("/api/live/equity")
 def api_live_equity():
-    d = live_dir()
+    d = live_dir(asked_market())
     rows = read_csv(d / "equity.csv") if d else []
     return jsonify(downsample(rows))
 
 
 @app.get("/api/live/trades")
 def api_live_trades():
-    d = live_dir()
+    d = live_dir(asked_market())
     rows = read_csv(d / "trades.csv") if d else []
     return jsonify(trades=rows[-300:][::-1], stats=trade_stats(rows))
 
@@ -282,9 +293,10 @@ def api_live_command():
     cmd = str((request.get_json(silent=True) or {}).get("cmd", "")).upper()
     if cmd not in {"PAUSE", "RESUME", "CLOSEALL", "RESETSTOP"}:
         abort(400)
-    d = live_dir()
+    market = asked_market()
+    d = live_dir(market)
     if not d or not d.exists():
-        return jsonify(ok=False, error="EA data folder not found. Start the EA on a chart first."), 404
+        return jsonify(ok=False, error=f"No EA on a {MARKET_NAMES[market]} chart yet. Start it in MT5 first."), 404
     (d / "command.txt").write_text(cmd, encoding="ascii")
     return jsonify(ok=True, cmd=cmd)
 

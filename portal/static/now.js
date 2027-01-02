@@ -39,10 +39,12 @@ function ago(unix) {
 const runningJob = (tester) => tester?.jobs.find((j) => j.status === 'running');
 const mt5IsBusy = (tester) => ['waiting', 'running'].includes(tester?.reopen);
 
-function describeLive(live, tester) {
+// market: gold or btc, the chart this EA runs on
+function describeLive(live, tester, market = 'gold') {
+  const btc = market === 'btc';
   if (!live?.online && (runningJob(tester) || mt5IsBusy(tester)))
     return { tone: 'busy', short: 'Backtest runs', title: 'Paused while a backtest runs', text: 'MT5 can do only one thing at a time. Live trading comes back by itself after the backtest.' };
-  if (!live?.found) return { tone: 'bad', short: 'Not connected', title: 'Not connected yet', text: 'In MT5, put BatmanGold on the XAUUSD chart and turn on Algo Trading.' };
+  if (!live?.found) return { tone: 'bad', short: 'Not connected', title: 'Not connected yet', text: `In MT5, put BatmanGold on the ${btc ? 'BTCUSD' : 'XAUUSD'} chart and turn on Algo Trading.` };
   if (!live.online) return { tone: 'bad', short: 'Offline', title: 'Offline', text: `No news from MT5 for ${ago(Date.now() / 1000 - live.age_sec).replace(' ago', '').replace('just now', 'a few seconds')}. Check that MT5 is open.` };
 
   const st = live.status, L = st.limits, open = st.positions.length;
@@ -56,7 +58,9 @@ function describeLive(live, tester) {
   }
   if (st.state === 'paused') return { tone: 'hold', short: 'Paused', title: 'Paused by you', text: 'No new trades until you press Resume on the Live page.' };
   if (st.state === 'daystop') return { tone: 'hold', short: 'Day stop', title: 'Stopped for today', text: `Today's loss reached ${L.ea_daily_stop_pct}%. It starts again tomorrow.` };
-  if (!goldMarketOpen()) return { tone: 'wait', short: 'Market closed', title: 'On, but the market is closed', text: 'Gold does not trade at the weekend. It goes on by itself when the market opens.' };
+  // BTC has prices at the weekend too, so there the broker's own date is right
+  if (btc && [0, 6].includes(new Date(st.updated + 'Z').getUTCDay())) return { tone: 'wait', short: 'Weekend', title: 'On, but not at the weekend', text: 'BTC follows the same rules as gold: no new trades on Saturday and Sunday, broker time.' };
+  if (!btc && !goldMarketOpen()) return { tone: 'wait', short: 'Market closed', title: 'On, but the market is closed', text: 'Gold does not trade at the weekend. It goes on by itself when the market opens.' };
   if (st.trades_today >= L.max_trades_day) return { tone: 'wait', short: 'Done for today', title: 'Done for today', text: `It made its ${plural(L.max_trades_day, 'trade')} for today.` };
   const [from, to] = L.session.split('-').map((x) => parseInt(x, 10)), hour = Number(st.updated.slice(11, 13));
   if (hour < from || hour >= to) return { tone: 'wait', short: 'Outside hours', title: 'On, waiting for its trading hours', text: `It opens trades only from ${esc(L.session.replace('-', ' to '))}, broker time.` };

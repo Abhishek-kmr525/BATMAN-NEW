@@ -80,6 +80,10 @@ Written by the EA in the Strategy Tester when `InpRunTag` is set, at most once a
 
 `time` is the simulated server time the test has reached, `trades` the number of closed trades.
 
+## Live folders
+
+The EA on a gold chart writes to `live/`, the EA on a BTC chart writes the same files to `live-btc/`. Trades, positions, pause and trades per day are per chart. Balance, daily loss and the total loss stop are for the whole account.
+
 ## 6. `live/market.json` (EA to portal, every minute)
 
 ```json

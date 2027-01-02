@@ -21,6 +21,10 @@
 //|   live/market.json  - prices for the AI research, every minute   |
 //|   live/ai_idea.txt  - an AI trade idea from the portal, read and |
 //|                        deleted by the EA. Demo accounts only.    |
+//| On a BTC chart the live files go to live-btc/ instead, so the EA |
+//| can run on a gold and a BTC chart at once. Pause, trades per day |
+//| and closing are per chart; the loss limits count the whole       |
+//| account. BTC opens trades on demo accounts only.                 |
 //|   results/<run_id>/  - one folder per Strategy Tester run, in    |
 //|                        the format of docs/DATA_FORMATS.md        |
 //|   progress/<tag>.json - how far a portal backtest is (tester)    |
@@ -119,6 +123,7 @@ input string          InpRunTag      = "";         // Backtest tag (set by the p
 CTrade   trade;
 int      hFast = INVALID_HANDLE, hSlow = INVALID_HANDLE, hATR = INVALID_HANDLE, hBasis = INVALID_HANDLE;
 bool     isTester   = false;
+bool     isBTC      = false;  // this chart is Bitcoin, not gold
 ENUM_TIMEFRAMES sigTF = PERIOD_M15; // resolved signal timeframe
 double   initBal    = 0;      // initial balance used for % limits
 double   dayStartBal = 0;     // balance at start of current server day
@@ -131,6 +136,7 @@ string   blockReason = "";
 string   lastSignal  = "none";
 datetime lastBar    = 0;
 datetime lastEquityWrite = 0;
+ulong    lastCloseTry = 0;    // GetTickCount64 of the last try to close trades after a loss stop
 string   logLines[];
 
 //--- Forward declarations
@@ -184,7 +190,12 @@ double   btO = 0, btH = 0, btL = 0, btC = 0, btSpread = 0; // its bid prices and
 //+------------------------------------------------------------------+
 //| Helpers                                                          |
 //+------------------------------------------------------------------+
-string LivePath(const string name) { return InpFolder + "\\live\\" + name; }
+string LiveDir() { return InpFolder + (isBTC ? "\\live-btc" : "\\live"); }
+string LivePath(const string name) { return LiveDir() + "\\" + name; }
+
+//--- Terminal variables that survive a restart. Pause is per chart, the total loss stop is for the whole account.
+string PausedVar()   { return "BATMAN_PAUSED_" + (string)AccountInfoInteger(ACCOUNT_LOGIN) + (isBTC ? "_BTC" : ""); }
+string HardStopVar() { return "BATMAN_HARDSTOP_" + (string)AccountInfoInteger(ACCOUNT_LOGIN); }
 
 int DayKeyOf(const datetime t)
   {
@@ -281,7 +292,7 @@ void CloseAll(const string why)
      {
       ulong t = PositionGetTicket(i);
       if(t == 0) continue;
-      if(PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      if(PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
       if(trade.PositionClose(t)) Log("Closed position " + (string)t + " (" + why + ")");
       else Log("Close failed " + (string)t + " retcode " + (string)trade.ResultRetcode());
      }
@@ -331,7 +342,7 @@ void StartDay()
          long type = HistoryDealGetInteger(d, DEAL_TYPE);
          if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL) continue;
          closedToday += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_COMMISSION);
-         if(HistoryDealGetInteger(d, DEAL_MAGIC) == InpMagic && IsNewTrade(d)) tradesToday++;
+         if(HistoryDealGetInteger(d, DEAL_MAGIC) == InpMagic && HistoryDealGetString(d, DEAL_SYMBOL) == _Symbol && IsNewTrade(d)) tradesToday++;
         }
      }
    dayStartBal = AccountInfoDouble(ACCOUNT_BALANCE) - closedToday;
@@ -345,6 +356,7 @@ void StartDay()
 int OnInit()
   {
    isTester = (bool)MQLInfoInteger(MQL_TESTER);
+   isBTC = StringFind(_Symbol, "BTC") >= 0 || StringFind(_Symbol, "XBT") >= 0;
    sigTF = (InpTF == PERIOD_CURRENT) ? (ENUM_TIMEFRAMES)_Period : InpTF;
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(50);
@@ -372,10 +384,10 @@ int OnInit()
 
    if(!isTester)
      {
-      paused   = GlobalVariableCheck("BATMAN_PAUSED_" + login)   && GlobalVariableGet("BATMAN_PAUSED_" + login) > 0;
-      hardStop = GlobalVariableCheck("BATMAN_HARDSTOP_" + login) && GlobalVariableGet("BATMAN_HARDSTOP_" + login) > 0;
+      paused   = GlobalVariableCheck(PausedVar())   && GlobalVariableGet(PausedVar()) > 0;
+      hardStop = GlobalVariableCheck(HardStopVar()) && GlobalVariableGet(HardStopVar()) > 0;
       FolderCreate(InpFolder, FILE_COMMON);
-      FolderCreate(InpFolder + "\\live", FILE_COMMON);
+      FolderCreate(LiveDir(), FILE_COMMON);
       EventSetTimer(2);
      }
    else
@@ -456,13 +468,26 @@ void CheckGuards()
       if((AccountInfoDouble(ACCOUNT_BALANCE) - initBal) / initBal * 100.0 >= InpFirmTargetPct) btTargetHit = true;
      }
 
+   // The EA on the other chart may have reached the total loss stop, or the portal may have reset it there
+   if(!isTester)
+     {
+      bool stopped = GlobalVariableCheck(HardStopVar()) && GlobalVariableGet(HardStopVar()) > 0;
+      if(stopped && !hardStop)
+        {
+         blockReason = "Max drawdown stop, set by the EA on the other chart";
+         Log(blockReason + " - closing everything, EA stopped");
+         CloseAll("max drawdown");
+        }
+      hardStop = stopped;
+     }
+
    if(!hardStop && eq <= initBal * (1.0 - InpMaxStopPct / 100.0))
      {
       hardStop = true;
       blockReason = "Max drawdown stop reached (" + DoubleToString(InpMaxStopPct, 1) + "%)";
       Log(blockReason + " - closing everything, EA stopped");
       CloseAll("max drawdown");
-      if(!isTester) GlobalVariableSet("BATMAN_HARDSTOP_" + (string)AccountInfoInteger(ACCOUNT_LOGIN), 1);
+      if(!isTester) GlobalVariableSet(HardStopVar(), 1);
      }
    else if(!dayBlocked && dayLoss >= initBal * InpDailyStopPct / 100.0)
      {
@@ -470,6 +495,13 @@ void CheckGuards()
       blockReason = "Daily stop reached (" + DoubleToString(InpDailyStopPct, 1) + "%)";
       Log(blockReason + " - closing everything until tomorrow");
       CloseAll("daily stop");
+     }
+
+   // The other chart's losses can trigger a stop while this market is closed: try again until the trades are gone
+   if(!isTester && (hardStop || dayBlocked) && CountMyPositions() > 0 && GetTickCount64() - lastCloseTry >= 30000)
+     {
+      lastCloseTry = GetTickCount64();
+      CloseAll("loss stop");
      }
 
    MqlDateTime t; TimeToStruct(TimeCurrent(), t);
@@ -481,6 +513,7 @@ void CheckGuards()
 string EntryBlock(const bool add = false)
   {
    MqlDateTime t; TimeToStruct(TimeCurrent(), t);
+   if(isBTC && !isTester && AccountInfoInteger(ACCOUNT_TRADE_MODE) != ACCOUNT_TRADE_MODE_DEMO) return "BTC trades on demo accounts only";
    if(hardStop)   return "Max drawdown stop";
    if(paused)     return "Paused from portal";
    if(dayBlocked) return "Daily stop";
@@ -725,7 +758,7 @@ string ScalperOpen(const int dir, const Basket &b)
      {
       // Not even the smallest trade fits above the total stop, so the EA is finished: say so instead of skipping forever
       hardStop = true;
-      if(!isTester) GlobalVariableSet("BATMAN_HARDSTOP_" + (string)AccountInfoInteger(ACCOUNT_LOGIN), 1);
+      if(!isTester) GlobalVariableSet(HardStopVar(), 1);
       blockReason = "Max drawdown stop (" + DoubleToString(InpMaxStopPct, 1) + "%): no room left for the smallest trade";
       Log(blockReason + " - EA stopped");
       return "max drawdown stop";
@@ -941,7 +974,7 @@ void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest 
   {
    if(trans.type != TRADE_TRANSACTION_DEAL_ADD) return;
    if(!HistoryDealSelect(trans.deal)) return;
-   if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != InpMagic) return;
+   if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != InpMagic || HistoryDealGetString(trans.deal, DEAL_SYMBOL) != _Symbol) return;
 
    long entry = HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
    if(entry == DEAL_ENTRY_IN) { if(IsNewTrade(trans.deal)) tradesToday++; return; }
@@ -1046,7 +1079,7 @@ void ReadCommand()
    FileClose(h);
    FileDelete(path, FILE_COMMON);
    StringTrimLeft(cmd); StringTrimRight(cmd); StringToUpper(cmd);
-   string gvPaused = "BATMAN_PAUSED_" + (string)AccountInfoInteger(ACCOUNT_LOGIN);
+   string gvPaused = PausedVar();
 
    if(cmd == "PAUSE")        { paused = true;  GlobalVariableSet(gvPaused, 1); Log("Paused from portal"); }
    else if(cmd == "RESUME")  { paused = false; GlobalVariableSet(gvPaused, 0); Log("Resumed from portal"); }
@@ -1054,7 +1087,7 @@ void ReadCommand()
    else if(cmd == "RESETSTOP")
      {
       hardStop = false;
-      GlobalVariableSet("BATMAN_HARDSTOP_" + (string)AccountInfoInteger(ACCOUNT_LOGIN), 0);
+      GlobalVariableSet(HardStopVar(), 0);
       Log("Max drawdown stop reset from portal");
      }
    else if(cmd != "") Log("Unknown command: " + cmd);
@@ -1071,7 +1104,7 @@ void WriteStatus(const bool stopping)
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
       ulong t = PositionGetTicket(i);
-      if(t == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      if(t == 0 || PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
       pos += (pos == "" ? "" : ",") + "{\"ticket\":" + (string)t +
              ",\"symbol\":\"" + PositionGetString(POSITION_SYMBOL) + "\"" +
              ",\"side\":\"" + (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? "long" : "short") + "\"" +

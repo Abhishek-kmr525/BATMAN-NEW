@@ -222,9 +222,30 @@ async function renderDashboard(live, tester) {
   tradesTable($('#dTrades'), tr.body.trades, 10);
 }
 
-async function renderLive(live, tester) {
-  const tr = await api('/api/live/trades');
-  const now = describeLive(live, tester);
+// The Live page has one tab per market. gold is what the rest of the portal shows.
+const MARKET_NAME = { gold: 'Gold', btc: 'BTC' };
+let market = localStorage.getItem('market') === 'btc' ? 'btc' : 'gold';
+$('#marketTabs').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b || b.dataset.market === market) return;
+  market = b.dataset.market; localStorage.setItem('market', market);
+  markTabs(); refresh();
+});
+// tones: the state of each market, shown as a dot on its tab
+function markTabs(tones = {}) {
+  $$('#marketTabs button').forEach((b) => {
+    b.setAttribute('aria-pressed', b.dataset.market === market);
+    if (tones[b.dataset.market]) b.className = tones[b.dataset.market];
+  });
+}
+markTabs();
+
+async function renderLive(gold, tester) {
+  const shown = market;
+  const [btc, tr] = await Promise.all([api('/api/live?market=btc'), api('/api/live/trades?market=' + shown)]);
+  if (shown !== market) return;            // the other tab was picked meanwhile: its own answer follows
+  const live = shown === 'btc' ? btc.body : gold;
+  markTabs({ gold: describeLive(gold, tester).tone, btc: describeLive(btc.body, tester, 'btc').tone });
+  const now = describeLive(live, tester, shown);
   $('#stateOrb').className = 'state-orb ' + now.tone;
   $('#stateTxt').textContent = now.short;
   $('#liveNow').innerHTML = `<b>${now.title}</b><span>${now.text}</span>`;
@@ -409,7 +430,8 @@ $('#btForm').addEventListener('submit', async (e) => {
   // MT5 runs one copy at a time, so an open MT5 has to be closed for the test: ask instead of failing
   // (on the server it always closes by itself: ask only when the EA has open positions)
   if (mt5Open && !$('#fClose').checked) {
-    const live = (await api('/api/live')).body, open = live?.online ? live.status.positions.length : 0;
+    const lives = await Promise.all(['gold', 'btc'].map((m) => api('/api/live?market=' + m)));
+    const open = lives.reduce((n, { body }) => n + (body?.online ? body.status.positions.length : 0), 0);
     if ((open || !testerCfg?.mt5_always_on) && !confirm('MT5 is open. It will be closed for the backtest and opened again after it.\n\nThe live EA is interrupted during that time.' +
       (open ? `\n\n${open} position${open > 1 ? 's are' : ' is'} open now. The EA will not look after ${open > 1 ? 'them' : 'it'} in that time; only the stop-loss and take-profit at the broker stay.` : '') + '\n\nStart?')) return;
     if (!testerCfg?.mt5_always_on) $('#fClose').checked = true;
@@ -539,11 +561,11 @@ $('#fStrategy').addEventListener('change', applyStrategy);
 
 // ------------------------------------------------------------ controls
 $$('.controls [data-cmd]').forEach((b) => b.addEventListener('click', async () => {
-  const cmd = b.dataset.cmd;
-  if (cmd === 'CLOSEALL' && !confirm('Close ALL open positions of the EA and pause it?')) return;
-  if (cmd === 'RESETSTOP' && !confirm('Reset the max-drawdown stop so the EA can trade again?')) return;
-  const r = await api('/api/live/command', { method: 'POST', body: JSON.stringify({ cmd }) });
-  toast(r.ok ? `Sent ${cmd} - EA picks it up within 2s` : (r.body && r.body.error) || 'Failed');
+  const cmd = b.dataset.cmd, on = market, name = MARKET_NAME[on];
+  if (cmd === 'CLOSEALL' && !confirm(`Close ALL open ${name} trades of the EA and pause ${name}?`)) return;
+  if (cmd === 'RESETSTOP' && !confirm('Reset the max-drawdown stop so the EA can trade again? It counts for the whole account, so Gold and BTC both start again.')) return;
+  const r = await api('/api/live/command?market=' + on, { method: 'POST', body: JSON.stringify({ cmd }) });
+  toast(r.ok ? `Sent ${cmd} to ${name} - EA picks it up within 2s` : (r.body && r.body.error) || 'Failed');
   setTimeout(refresh, 2500);
 }));
 
