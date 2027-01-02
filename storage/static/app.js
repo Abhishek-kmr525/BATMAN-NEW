@@ -1,7 +1,7 @@
 /* Media storage page: folders, uploads that continue after a break, previews. */
 "use strict";
 const $ = id => document.getElementById(id);
-const CHUNK = 8 * 1024 * 1024, AT_ONCE = 3, RETRIES = 8;
+const CHUNK = 8 * 1024 * 1024, BIG_CHUNK = 32 * 1024 * 1024, AT_ONCE = 3, RETRIES = 8;
 const IMG = /\.(jpe?g|png|gif|webp|avif|bmp|heic|heif)$/i, VID = /\.(mp4|m4v|mov|webm|mkv|3gp)$/i,
   AUD = /\.(mp3|m4a|aac|wav|ogg|flac)$/i, TXT = /\.(txt|csv|tsv|md|json|log|xml|srt|html?|css|js|py|ya?ml|ini)$/i;
 const FOLDER = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 8h9l3 3h12v14H4z" fill="#f0a830"/></svg>';
@@ -79,16 +79,16 @@ function tile(f, folder) {
   const path = join(here, f.name), t = el("button", "tile" + (folder ? " folder" : "")), pic = el("span", "pic"), cap = el("span", "cap");
   t.title = f.name;
   if (folder) pic.innerHTML = FOLDER;
-  else if (f.thumb) { const i = el("img"); i.loading = "lazy"; i.alt = ""; i.src = url("thumb", path) + "?v=" + f.at + "-" + f.size; pic.append(i); }
+  else if (f.thumb) { const i = el("img"); i.loading = "lazy"; i.alt = ""; i.src = url("thumb", f.ref) + "?v=" + f.at + "-" + f.size; pic.append(i); }
   else pic.textContent = (f.name.match(/\.([^.]{1,5})$/) || [, "file"])[1].toUpperCase();
   if (VID.test(f.name)) t.append(el("span", "play", "▶"));
   cap.append(el("span", "nm", f.name), el("span", "sz", folder ? "Folder" : size(f.size)));
   t.append(pic, cap);
-  if (picking) t.setAttribute("aria-pressed", picked.has(path));
+  if (picking) t.setAttribute("aria-pressed", picked.has(f.ref));
   t.onclick = () => {
     if (!picking) return folder ? go(path) : view(files.indexOf(f));
-    picked.has(path) ? picked.delete(path) : picked.add(path);
-    t.setAttribute("aria-pressed", picked.has(path)); pickedText();
+    picked.has(f.ref) ? picked.delete(f.ref) : picked.add(f.ref);
+    t.setAttribute("aria-pressed", picked.has(f.ref)); pickedText();
   };
   return t;
 }
@@ -104,19 +104,19 @@ function setPicking(on) { picking = on; picked.clear(); $("picked").hidden = !on
 function pickedText() { $("picked-n").textContent = picked.size ? count(picked.size, "item") + " selected" : "Tap what you want to select"; $("pick-delete").disabled = !picked.size; }
 $("select").onclick = () => { if (inTrash) return go(here); setPicking(!picking); draw(); };
 $("pick-done").onclick = () => { setPicking(false); draw(); };
-$("pick-all").onclick = () => { for (const f of [...data.folders, ...data.files]) picked.add(join(here, f.name)); pickedText(); draw(); };
+$("pick-all").onclick = () => { for (const f of [...data.folders, ...data.files]) picked.add(f.ref); pickedText(); draw(); };
 $("pick-delete").onclick = async () => {
-  try { await api("delete", { paths: [...picked] }); } catch (x) { alert(x.message); }
+  try { await api("delete", { refs: [...picked] }); } catch (x) { alert(x.message); }
   setPicking(false); load();
 };
 $("trash").onclick = async () => {
   setPicking(false); inTrash = true; loads++; crumbs();
   let d; try { d = await api("trash"); } catch (x) { return; }
   showFree(d.free);
-  $("note").textContent = d.items.length ? "Files in the trash still take up space until you delete them forever." : "The trash is empty.";
+  $("note").textContent = d.items.length ? "Files in the trash still take up space until you delete them forever. " + (d.note || "") : "The trash is empty.";
   const rows = d.items.map(i => {
     const r = el("div", "row"), b = el("button", "", "Put back");
-    r.append(el("span", "", i.path + (i.folder ? " (folder)" : "")), el("small", "", size(i.size)), b);
+    r.append(el("span", "", i.path + (i.folder ? " (folder)" : "")), el("small", "", i.folder && !i.size ? "" : size(i.size)), b);
     b.onclick = async () => { try { await api("restore", { id: i.id }); } catch (x) { alert(x.message); } $("trash").click(); };
     return r;
   });
@@ -192,12 +192,16 @@ async function one(i) {
   Q.now.set(i, 1);
   try {
     const f = i.file, at = Math.max(0, Math.floor(f.lastModified / 1000));
-    let r, id, pos = 0, tries = 0;
+    let r, id, to, pos = 0, tries = 0;
     const begin = () => api("upload", { path: i.path, size: f.size, at });
     for (;;) {
       try {
-        if (!id) { r = await begin(); if (r.done) break; id = r.id; pos = r.offset; moved(i, pos); }
+        if (!id) { r = await begin(); if (r.done) break; id = r.id; to = r.url; pos = r.offset; moved(i, pos); }
         while (Q.paused) await wait(300);
+        if (to) {                                   // straight to Google Drive; our server then says how far it is
+          await sendGoogle(to, pos, f.slice(pos, pos + BIG_CHUNK), f.size, n => moved(i, pos + n));
+          id = null; tries = 0; i.again = false; continue;
+        }
         r = await send(id, pos, f.slice(pos, pos + CHUNK), n => moved(i, pos + n));
         tries = 0;
         if (r.done) break;
@@ -213,7 +217,7 @@ async function one(i) {
       }
       i.again = false;
     }
-    moved(i, f.size); Q.done++; if (r.already) Q.skipped++; else await makeThumb(f, r.path);
+    moved(i, f.size); Q.done++; if (r.already) Q.skipped++; else await makeThumb(f, r.ref);
     if (!inTrash && !r.already && Q.now.size + waiting.length <= 30) load();
   } catch (x) {
     i.error = x.status === 507 ? "no space left on the server" : x.name === "NotReadableError" || x.name === "NotFoundError" ? "the file can't be read any more" : x.message;
@@ -228,6 +232,16 @@ const send = (id, pos, blob, onp) => new Promise((ok, no) => {
   x.setRequestHeader("X-Store", "1"); x.responseType = "json"; x.timeout = 600000;
   x.upload.onprogress = e => onp(Math.min(e.loaded, blob.size));
   x.onload = () => { if (x.status === 401) showLogin(); x.status === 200 && x.response ? ok(x.response) : no(Object.assign(new Error(x.response?.error || "Upload failed"), { status: x.status, data: x.response })); };
+  x.onerror = x.ontimeout = x.onabort = () => no(new Error("the connection broke"));
+  x.send(blob);
+});
+
+const sendGoogle = (to, pos, blob, total, onp) => new Promise((ok, no) => {
+  const x = new XMLHttpRequest();
+  x.open("PUT", to); x.timeout = 1800000;
+  x.setRequestHeader("Content-Range", `bytes ${pos}-${pos + blob.size - 1}/${total}`);
+  x.upload.onprogress = e => onp(Math.min(e.loaded, blob.size));
+  x.onload = () => [200, 201, 308].includes(x.status) ? ok() : no(new Error("Google Drive did not take the file"));
   x.onerror = x.ontimeout = x.onabort = () => no(new Error("the connection broke"));
   x.send(blob);
 });
@@ -255,7 +269,7 @@ $("q-retry").onclick = () => { const l = Q.failed; Q.failed = []; for (const i o
 addEventListener("beforeunload", e => { if (running || waiting.length) e.preventDefault(); });
 
 // ------------------------------------------------------------ small pictures, made here so the server does no work
-async function makeThumb(file, path) {
+async function makeThumb(file, ref) {
   try {
     let src, w, h, done = () => {};
     if (IMG.test(file.name)) { src = await createImageBitmap(file); w = src.width; h = src.height; done = () => src.close(); }
@@ -270,7 +284,7 @@ async function makeThumb(file, path) {
     c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
     const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(src, 0, 0, c.width, c.height); done();
     const b = await new Promise(y => c.toBlob(y, "image/jpeg", .75));
-    await fetch("api/thumb?path=" + encodeURIComponent(path), { method: "PUT", headers: { "X-Store": "1" }, body: b });
+    await fetch("api/thumb?ref=" + encodeURIComponent(ref), { method: "PUT", headers: { "X-Store": "1" }, body: b });
   } catch { /* a format this browser can't show: the tile has its type instead */ }
 }
 
@@ -281,7 +295,7 @@ const need = {};
 const lib = src => need[src] ||= script("static/vendor/" + src);
 
 async function view(i) {
-  at = i; const f = files[i], path = join(here, f.name), src = url("file", path), b = $("v-body"), mine = ++shown;
+  at = i; const f = files[i], src = url("file", f.ref), b = $("v-body"), mine = ++shown;
   const stop = b.querySelector("video,audio"); if (stop) { stop.pause(); stop.removeAttribute("src"); stop.load(); }
   $("v-name").textContent = f.name; $("v-down").href = src + "?dl=1"; $("v-down").download = f.name;
   $("v-prev").hidden = i <= 0; $("v-next").hidden = i >= files.length - 1;
@@ -291,7 +305,7 @@ async function view(i) {
   const get = async max => { if (f.size > max) throw new Error("This file is too big to preview. Download it to open it."); const r = await fetch(src); if (!r.ok) throw new Error(); return r.arrayBuffer(); };
   put(el("p", "none", "Opening…"));
   try {
-    if (IMG.test(f.name)) { const m = el("img"); m.alt = f.name; m.onerror = () => none(); m.src = src; put(m); }
+    if (IMG.test(f.name)) { const m = el("img"); m.alt = f.name; m.onerror = () => { m.onerror = () => none(); m.src = url("big", f.ref); }; m.src = src; put(m); }
     else if (VID.test(f.name) || AUD.test(f.name)) { const m = el(VID.test(f.name) ? "video" : "audio"); m.controls = true; m.autoplay = true; m.playsInline = true; m.onerror = () => none(); m.src = src; put(m); }
     else if (/\.pdf$/i.test(f.name)) await pdf(src, f, put, () => mine === shown);
     else if (/\.docx$/i.test(f.name)) { const d = await get(60e6); await lib("jszip.min.js"); await lib("docx-preview.min.js"); const p = el("div", "paper"); await docx.renderAsync(d, p); put(p); }
@@ -334,7 +348,7 @@ const step = n => { if (files[at + n]) view(at + n); };
 $("v-prev").onclick = () => step(-1); $("v-next").onclick = () => step(1); $("v-close").onclick = () => $("viewer").close();
 $("viewer").addEventListener("close", () => { shown++; $("v-body").replaceChildren(); });
 $("viewer").addEventListener("keydown", e => { if (/VIDEO|AUDIO/.test(e.target.tagName)) return; if (e.key === "ArrowLeft") step(-1); if (e.key === "ArrowRight") step(1); });
-$("v-del").onclick = async () => { try { await api("delete", { paths: [join(here, files[at].name)] }); } catch (x) { return alert(x.message); } $("viewer").close(); load(); };
+$("v-del").onclick = async () => { try { await api("delete", { refs: [files[at].ref] }); } catch (x) { return alert(x.message); } $("viewer").close(); load(); };
 let tx = null;
 $("v-body").addEventListener("touchstart", e => { tx = e.touches.length === 1 && e.target.tagName === "IMG" ? e.touches[0].clientX : null; }, { passive: true });
 $("v-body").addEventListener("touchend", e => { if (tx === null) return; const d = e.changedTouches[0].clientX - tx; if (Math.abs(d) > 60 && (visualViewport?.scale || 1) < 1.05) step(d < 0 ? 1 : -1); tx = null; });

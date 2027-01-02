@@ -34,7 +34,7 @@ sudo install -d -m 750 -o $NAME -g $NAME $DATA
 sudo test -s $CONF/password || new_password
 
 sudo rm -rf $CODE/static
-sudo cp -r "$SRC/app.py" "$SRC/requirements.txt" "$SRC/static" $CODE/
+sudo cp -r "$SRC"/{app,common,local,drive}.py "$SRC/requirements.txt" "$SRC/static" $CODE/
 sudo chmod -R a+rX $CODE
 [ -x $CODE/.venv/bin/python ] || sudo python3 -m venv $CODE/.venv
 sudo $CODE/.venv/bin/pip install -q --disable-pip-version-check -r $CODE/requirements.txt
