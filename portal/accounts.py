@@ -249,11 +249,11 @@ class Accounts:
                 at += 1
             self._step(at)
             ini.write_bytes(set_common(old, login, server))
-            journal, started = Journal(ini.parent.parent), time.time()
+            journal = Journal(ini.parent.parent)
             self.mt5.open()
             self._wait_signed_in(journal, login, server, password)
             self._step(at + 1)
-            note = self._check(journal, login, server, name, started)
+            note = self._check(journal, login, server, name)
         except Exception as e:
             self._close()
             ini.write_bytes(old)
@@ -297,7 +297,7 @@ class Accounts:
         raise AccountError(f"MT5 could not sign in on the server \"{server}\". Check the server name. MT5 may also not know this broker yet."
                            if password else f"MT5 could not sign in on \"{server}\". Add the account again with its password.")
 
-    def _check(self, journal, login, server, name, started):
+    def _check(self, journal, login, server, name):
         """Wait for the EA on the new account. Real money is not accepted, because the EA is for demo accounts."""
         end, acc, report = time.time() + EA_SEC, None, None
         while time.time() < end and not acc:
