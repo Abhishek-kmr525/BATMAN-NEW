@@ -356,7 +356,9 @@ void StartDay()
 int OnInit()
   {
    isTester = (bool)MQLInfoInteger(MQL_TESTER);
-   isBTC = StringFind(_Symbol, "BTC") >= 0 || StringFind(_Symbol, "XBT") >= 0;
+   // Bitcoin itself, also with a broker suffix, but not funds or shares such as BTC, FBTC or XBTY
+   isBTC = StringFind(_Symbol, "BTCUSD") == 0 || StringFind(_Symbol, "XBTUSD") == 0 ||
+           (SymbolInfoString(_Symbol, SYMBOL_CURRENCY_BASE) == "BTC" && SymbolInfoString(_Symbol, SYMBOL_CURRENCY_PROFIT) == "USD");
    sigTF = (InpTF == PERIOD_CURRENT) ? (ENUM_TIMEFRAMES)_Period : InpTF;
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(50);
