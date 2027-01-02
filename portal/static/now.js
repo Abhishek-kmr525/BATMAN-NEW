@@ -44,7 +44,8 @@ function describeLive(live, tester, market = 'gold') {
   const btc = market === 'btc';
   if (!live?.online && (runningJob(tester) || mt5IsBusy(tester)))
     return { tone: 'busy', short: 'Backtest runs', title: 'Paused while a backtest runs', text: 'MT5 can do only one thing at a time. Live trading comes back by itself after the backtest.' };
-  if (!live?.found) return { tone: 'bad', short: 'Not connected', title: 'Not connected yet', text: `In MT5, put BatmanGold on the ${btc ? 'BTCUSD' : 'XAUUSD'} chart and turn on Algo Trading.` };
+  if (!live?.found) return { tone: 'bad', short: 'Not connected', title: 'Not connected yet', text: btc ? 'BTC needs a broker that offers BTC/USD. The MetaQuotes demo does not. With one that does, put BatmanGold on its BTCUSD chart in MT5.'
+    : 'In MT5, put BatmanGold on the XAUUSD chart and turn on Algo Trading.' };
   if (!live.online) return { tone: 'bad', short: 'Offline', title: 'Offline', text: `No news from MT5 for ${ago(Date.now() / 1000 - live.age_sec).replace(' ago', '').replace('just now', 'a few seconds')}. Check that MT5 is open.` };
 
   const st = live.status, L = st.limits, open = st.positions.length;
