@@ -7,7 +7,8 @@
 #
 # Caddy answers on ports 80 and 443, asks for the password before anything reaches the portal, and gets and renews
 # a Let's Encrypt certificate for the IP address. The portal itself stays on 127.0.0.1. The login is in
-# ~/batman/portal-login.txt. Ports 80 and 443 must be open in the AWS security group.
+# ~/batman/portal-login.txt. Other pages on this server (storage/) have their own file in /etc/caddy/extra: they get
+# their own path and do not use this login. Ports 80 and 443 must be open in the AWS security group.
 set -euo pipefail
 BASE="$HOME/batman"; LOGIN="$BASE/portal-login.txt"; CONF=/etc/caddy/Caddyfile
 export DEBIAN_FRONTEND=noninteractive
@@ -65,12 +66,15 @@ sudo tee "$CONF.new" >/dev/null <<CADDY
 }
 https://$IP:$PORT {
 	$TLS
-	basic_auth {
-		batman $hash
-	}
-	reverse_proxy 127.0.0.1:8050 {
-		header_up -Authorization
-		header_down Set-Cookie "\$" "; Secure"
+	import /etc/caddy/extra/*.caddy
+	handle {
+		basic_auth {
+			batman $hash
+		}
+		reverse_proxy 127.0.0.1:8050 {
+			header_up -Authorization
+			header_down Set-Cookie "\$" "; Secure"
+		}
 	}
 }
 CADDY

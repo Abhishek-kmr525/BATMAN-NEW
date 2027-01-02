@@ -3,7 +3,7 @@ name: Linux setup
 
 on:
   pull_request:
-    paths: ['deploy/linux/**', 'portal/**', 'mt5/**', '.github/workflows/linux-setup.yml']
+    paths: ['deploy/linux/**', 'storage/**', 'portal/**', 'mt5/**', '.github/workflows/linux-setup.yml']
 
 permissions:
   contents: read
@@ -38,6 +38,18 @@ jobs:
           for _ in $(seq 30); do [ "$(code)" = 401 ] && break; sleep 2; done     # Caddy first makes its own certificate
           pw=$(sed -n 's/^Password: //p' ~/batman/portal-login.txt); echo "::add-mask::$pw"
           [ "$(code)" = 401 ]; [ "$(code -u batman:wrong)" = 401 ]; [ "$(code -u "batman:$pw")" = 200 ]
+          # The storage page next to it: own password, and no way past the portal's
+          bash ~/batman/app/storage/install.sh media "Media"; bash $public
+          at() { curl -sk --path-as-is -o /dev/null -w '%{http_code}' "https://$PUBLIC_IP:8443$1"; }
+          for _ in $(seq 30); do [ "$(at /media/healthz)" = 200 ] && break; sleep 2; done
+          [ "$(at /media/)" = 200 ]; [ "$(at /media/api/list)" = 401 ]
+          for p in / /healthz /api/auth/state /media/../healthz /media/%2e%2e/healthz /mediax //healthz; do [ "$(at $p)" = 401 ] || [ "$(at $p)" = 404 ]; done
+          [ "$(code -u "batman:$pw")" = 200 ]
+          ! sudo -u media-storage ls ~/batman
+          truncate -s 2G /tmp/disk.img; disk=$(sudo losetup -f --show /tmp/disk.img); echo hello | sudo -u media-storage tee /srv/media-storage/files/keep.txt
+          bash ~/batman/app/storage/disk.sh $disk; findmnt --mountpoint /srv/media-storage; sudo grep hello /srv/media-storage/files/keep.txt
+          ! bash ~/batman/app/storage/disk.sh $disk
+          sudo systemctl is-active media-storage
           bash $public --off; ! code
 
       - name: An update restarts the portal, a broken one is undone
