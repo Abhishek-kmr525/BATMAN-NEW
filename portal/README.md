@@ -5,6 +5,7 @@ Local web portal for the BatmanGold EA. Runs on the same Mac/PC as MetaTrader 5.
 - **Vault login** – 4-digit passcode on a safe-style keypad. First visit asks you to set it.
 - **Home** – says in plain words what live trading and the backtest are doing right now and how the latest backtest ended, then the account, what happened lately, equity curves and recent trades. The live state and the % of a running backtest also show in the menu on every page.
 - **Live** – EA state, Algo Trading check, open positions, EA log, closed trades, and Pause / Resume / Close all buttons.
+- **Accounts** – the MT5 accounts: which one is in use, add one with login, password and server, and switch between them. On the Linux server only.
 - **Strategies** – save, edit, duplicate and delete strategies, and start a backtest from any of them.
 - **Backtest** – every MT5 Strategy Tester run of the EA, with metrics, prop-rule pass/fail, equity curve and trade list.
 - **Order flow** – how much gold was bought and sold in the last minutes and hours, with the price. For watching only.
@@ -43,6 +44,17 @@ The MT5 data folder is detected automatically. If the portal says "EA not found"
 ```bash
 BATMAN_DATA_DIR="/path/to/MetaQuotes/Terminal/Common/Files/batman" ./.venv/bin/python server.py
 ```
+
+## MT5 accounts
+
+MT5 uses one account at a time. **Add and switch** or **Switch to this** closes MT5, signs in and opens it again, in about a minute. `accounts.py` explains the steps.
+
+- It waits for nothing: with an open trade, a waiting AI idea or a running backtest the switch is refused.
+- The password goes to MT5 through a temporary file that only the server's user can read and that is deleted right after the sign-in. MT5 keeps it in its own encrypted database, so switching back needs no password. The portal saves only login, server, name, type and last balance (`accounts.json` in the store folder).
+- If the broker refuses the login, or the account holds real money, MT5 goes back to the account before. The EA itself also opens no trades on a real-money account.
+- Each account has its own live trades and equity curve. Those of the other accounts wait in `live/accounts/<login>/`.
+- MT5 must know the broker before it can find a server by its name. If a right server name is not found, search for the broker once in MT5: **File → Open an Account**. No login is needed for that.
+- MT5 can switch Algo Trading off when the account changes. The page says so when the EA reports it.
 
 ## Strategies
 

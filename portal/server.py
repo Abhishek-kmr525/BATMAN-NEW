@@ -38,6 +38,7 @@ from pathlib import Path
 
 from flask import Flask, abort, jsonify, request, send_from_directory, session
 
+from accounts import AccountError, Accounts
 from ai import AiDesk, AiError
 from flow import Flow
 from news import News
@@ -700,12 +701,83 @@ def _public(job):
     return j
 
 
+# ---------------------------------------------------------------- MT5 accounts
+
+class Mt5Control:
+    """What the account switch needs from MT5."""
+    running, quit, force_quit, open = map(staticmethod, (mt5_running, mt5_quit, mt5_force_quit, mt5_open))
+
+    @staticmethod
+    def config_dir():
+        """Folder of MT5's common.ini: beside the program or in the user's AppData. The newest one is in use."""
+        found = [*MT5_DATA_DIR.glob("[Cc]onfig/common.ini"),
+                 *WINEPREFIX.glob("drive_c/users/*/AppData/Roaming/MetaQuotes/Terminal/*/[Cc]onfig/common.ini")]
+        return max(found, key=lambda p: p.stat().st_mtime).parent if found else None
+
+    @staticmethod
+    def login_file():
+        return MT5_DIR / f"{LOGIN_FILE}{secrets.token_hex(4)}.ini"
+
+    @staticmethod
+    def start(ini):
+        subprocess.Popen([str(WINE), "terminal64.exe", "/config:" + _win_path(ini)], cwd=str(MT5_DIR),
+                         env=dict(os.environ, WINEPREFIX=str(WINEPREFIX), WINEDEBUG="-all"),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+LOGIN_FILE = "batman_login_"
+ACCOUNTS = Accounts(STORE.file.parent, Mt5Control, live_status,
+                    lambda: [d for d in map(live_dir, MARKETS) if d and d.is_dir()])
+
+
+def drop_login_files():
+    """A portal that was killed during a sign-in may have left the file with the password."""
+    for f in [*MT5_DIR.glob(LOGIN_FILE + "*")]:
+        f.unlink(missing_ok=True)
+
+
+@app.errorhandler(AccountError)
+def account_error(e):
+    return jsonify(ok=False, error=str(e)), 400
+
+
+@app.get("/api/accounts")
+def api_accounts():
+    return jsonify(**ACCOUNTS.state(), available=MT5_ALWAYS_ON and mt5_installed())
+
+
+@app.post("/api/accounts/use")
+def api_account_use():
+    """Switch to a saved account, or sign in to a new one when a password is sent."""
+    if not request.is_json:
+        abort(415)
+    if not (MT5_ALWAYS_ON and mt5_installed()):
+        raise AccountError("Accounts can be changed only on the server.")
+    with JOBS_LOCK:                                                # no backtest may start in between
+        if _tester_busy():
+            raise AccountError("A backtest is running. Try again when it is finished.")
+        work = ACCOUNTS.begin(request.get_json(silent=True))
+    threading.Thread(target=work, daemon=True, name="account-switch").start()
+    return jsonify(ok=True)
+
+
+@app.delete("/api/accounts/<login>")
+def api_account_remove(login):
+    ACCOUNTS.remove(login)
+    return jsonify(ok=True)
+
+
+def _tester_busy():
+    """Also true for a finished run whose MT5 still has to be reopened. Call with JOBS_LOCK held."""
+    return any(j["status"] in ("queued", "running") for j in JOBS) or REOPEN["state"] in ("waiting", "running")
+
+
 @app.get("/healthz")
 def healthz():
     """For the server's update script, so it needs no login: is the portal up, and may it be
-    restarted now? Busy also covers a finished run whose MT5 still has to be reopened."""
+    restarted now? Not during a backtest or a change of account."""
     with JOBS_LOCK:
-        busy = any(j["status"] in ("queued", "running") for j in JOBS) or REOPEN["state"] in ("waiting", "running")
+        busy = _tester_busy() or ACCOUNTS.busy()
     return jsonify(ok=True, busy=busy)
 
 
@@ -773,6 +845,8 @@ def api_tester_run():
         strategy = STORE.snapshot(strategy)                        # a later edit must not change a queued run
     close_mt5 = MT5_ALWAYS_ON or b.get("close_mt5") is True
     with JOBS_LOCK:
+        if ACCOUNTS.busy():
+            return err("MT5 is changing its account. Try again in a minute.")
         if sum(j["status"] in ("queued", "running") for j in JOBS) + len(tfs) > MAX_QUEUE:
             return err("Too many runs queued")
         new = []
@@ -952,6 +1026,7 @@ if __name__ == "__main__":
     port = int(os.environ.get("BATMAN_PORT", "8050"))
     print(f"BATMAN portal: http://{host}:{port}")
     print(f"MT5 data folder: {data_dir() or 'not found yet (set BATMAN_DATA_DIR)'}")
+    drop_login_files()
     NEWS.start()                # not at import: the update script imports this file to check it
     AI.start()
     app.run(host=host, port=port, debug=False)
