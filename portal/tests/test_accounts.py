@@ -127,7 +127,8 @@ class Switch(unittest.TestCase):
         s = self.use(name="FTMO trial")
         self.assertEqual((s["job"]["status"], s["job"]["note"]), ("done", ""))
         self.assertEqual(s["accounts"][0], dict(login="222", name="FTMO trial", server="New-Demo", type="demo", currency="USD", balance=10000.0, current=True))
-        self.assertEqual(self.mt5.ini_seen[1], 0o600)
+        if os.name == "posix":                     # Windows has no such rights, and no account switch
+            self.assertEqual(self.mt5.ini_seen[1], 0o600)
         self.assertIn("KeepPrivate=1", self.mt5.ini_seen[0])
         self.assertNoPassword(s)
         self.assertFalse((self.live / "trades.csv").exists())
