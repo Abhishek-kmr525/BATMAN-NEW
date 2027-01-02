@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#7a1f35">
+<title>{{title}}</title>
+<link rel="icon" href="static/icon.svg">
+<link rel="stylesheet" href="static/app.css">
+</head>
+<body>
+<form id="login" hidden>
+  <h1>{{title}}</h1>
+  <label for="pw">Password</label>
+  <input id="pw" type="password" autocomplete="current-password" autocapitalize="off" required>
+  <p id="login-msg" role="alert"></p>
+  <button class="main">Open</button>
+</form>
+
+<div id="app" hidden>
+  <header>
+    <h1>{{title}}</h1>
+    <span id="free"></span>
+    <button id="logout" class="plain">Log out</button>
+  </header>
+  <main>
+    <nav id="crumbs" aria-label="Folder"></nav>
+    <div id="tools">
+      <button id="up-files" class="main">Upload files</button>
+      <button id="up-folder">Upload folder</button>
+      <button id="new-folder">New folder</button>
+      <span class="gap"></span>
+      <select id="sort" aria-label="Sort">
+        <option value="name">Name</option><option value="new">Newest first</option>
+        <option value="old">Oldest first</option><option value="size">Largest first</option>
+      </select>
+      <button id="select">Select</button>
+      <button id="trash">Trash</button>
+    </div>
+    <div id="picked" hidden>
+      <span id="picked-n"></span>
+      <button id="pick-all">Select all</button>
+      <button id="pick-delete" class="danger">Move to trash</button>
+      <button id="pick-done">Done</button>
+    </div>
+    <p id="note" role="status"></p>
+    <div id="grid"></div>
+  </main>
+  <input id="in-files" type="file" multiple hidden>
+  <input id="in-folder" type="file" webkitdirectory multiple hidden>
+</div>
+
+<div id="drop" hidden><b>Drop files or folders here</b></div>
+
+<section id="queue" hidden aria-label="Uploads">
+  <div id="q-head">
+    <b id="q-title"></b>
+    <button id="q-retry" hidden>Try again</button>
+    <button id="q-pause">Pause</button>
+    <button id="q-close" hidden>Close</button>
+  </div>
+  <progress id="q-bar" max="1" value="0"></progress>
+  <p id="q-sub"></p>
+  <ul id="q-errors"></ul>
+</section>
+
+<dialog id="viewer">
+  <div id="v-head">
+    <span id="v-name"></span>
+    <a id="v-down" class="button" download>Download</a>
+    <button id="v-del">Move to trash</button>
+    <button id="v-close" aria-label="Close">✕</button>
+  </div>
+  <div id="v-body"></div>
+  <button id="v-prev" aria-label="Previous">‹</button>
+  <button id="v-next" aria-label="Next">›</button>
+</dialog>
+<script src="static/app.js"></script>
+</body>
+</html>
